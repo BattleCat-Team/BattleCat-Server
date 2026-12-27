@@ -23,7 +23,7 @@ use crate::backend::Backend;
 use crate::build::Build;
 use crate::config::Config;
 use crate::eventlog::{BackgroundLog, EventLog};
-use crate::peer::Link;
+use crate::peer::{Link, WorkerStats};
 use crate::proxy::Proxy;
 
 const DEFAULT_PING_PORT: u16 = 20001;
@@ -128,8 +128,12 @@ pub async fn run(arguments: impl Iterator<Item = String>) -> anyhow::Result<()> 
     for (build, bind) in &options.listeners {
         endpoints_map.insert(build.app_build_id.to_owned(), json!(bind.port()));
     }
-    let version = env_var("XD_EXTENSION_VERSION").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    let version = env_var("BATTLECAT_VERSION").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    // Tells the hub a broken link from a restart, which loses every world.
+    let mut run = [0; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut run).expect("the system random source");
     let hello = json!({
+        "run": crate::wire::hex::encode(&run),
         "t": "hello",
         "protocol": 1,
         "secret": options.secret,
@@ -146,19 +150,16 @@ pub async fn run(arguments: impl Iterator<Item = String>) -> anyhow::Result<()> 
     // Live world/player counters updated once `Server` is constructed.
     let server_slot: Arc<std::sync::Mutex<Option<Arc<crate::Server>>>> = Arc::new(std::sync::Mutex::new(None));
     let stats_slot = server_slot.clone();
-    let stats = Arc::new(move || -> (usize, usize) {
+    let stats = Arc::new(move |watched: bool| {
         let guard = stats_slot.lock().expect("server slot");
-        match guard.as_ref() {
-            Some(server) => {
-                let players = server.sessions.len();
-                let worlds = server.instances.count();
-                (worlds, players)
-            }
-            None => (0, 0),
-        }
+        guard.as_ref().map_or_else(WorkerStats::default, |server| {
+            let (measured, strained) = server.sessions.strain();
+            WorkerStats { worlds: server.instances.count(), players: server.sessions.len(), measured, strained,
+                scoreboards: watched.then(|| server.instances.scoreboards()), sessions: watched.then(|| server.sessions.list()) }
+        })
     });
 
-    let (link, welcome) = Link::connect_worker(hub_addr, &options.key, hello, stats, log.clone()).await
+    let (link, welcome) = Link::connect_worker(hub_addr, &options.key, hello, stats, options.log.join("wanted-version"), log.clone()).await
         .context("failed to connect to main extension hub")?;
     let mut config = Config::read(&|name| welcome.rules.get(name).filter(|v| !v.is_empty()).cloned())?;
     if let Some(admin) = env_var("XD_GAMESERVER_ADMIN") {

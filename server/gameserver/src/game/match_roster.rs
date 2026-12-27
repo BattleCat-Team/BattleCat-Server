@@ -28,6 +28,8 @@ pub struct Entry {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
     pub kills: i32,
+    /// Kills of people, not bots.
+    pub player_kills: i32,
     pub deaths: i32,
     /// Health removed from and lost to other players.
     pub damage: i32,

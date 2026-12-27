@@ -1,4 +1,5 @@
 "use strict";
+const { ExtensionAlerts, discordPost } = require("../src/extension-alerts.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -6,6 +7,8 @@ const path = require("node:path");
 const tls = require("node:tls");
 const { test } = require("node:test");
 const { randomUUID } = require("node:crypto");
+const { proxyList, regionProxyId } = require("../src/proxy-list.cjs");
+const { Reader } = require("../src/wire.cjs");
 const { ExtensionHub } = require("../src/extensions.cjs");
 const { Matchmaking } = require("../src/matchmaking.cjs");
 const { MatchAllocations } = require("../src/match-allocation.cjs");
@@ -103,6 +106,7 @@ test("ExtensionHub authenticates workers, routes closest VPS, and supports regio
     pingPort: 20001,
     endpoints: { main_1963: 20003 },
     maxWorlds: 128,
+    run: "ab".repeat(16),
   }) + "\n");
   const welcome = await nextLine(na);
   assert.equal(welcome.t, "welcome");
@@ -136,6 +140,15 @@ test("ExtensionHub authenticates workers, routes closest VPS, and supports regio
   assert.equal(admitReply.t, "answer");
   assert.equal(admitReply.id, 7);
   assert.equal(admitReply.ok.profile, profileId);
+  const askHub = async (to, line) => {
+    na.write(JSON.stringify({ t: "ask", id: 8, to, line }) + "\n");
+    return nextLine(na);
+  };
+  assert.deepEqual((await askHub("backend", `player ${profileId} main_1963`)).ok, { echoed: `player ${profileId} main_1963` });
+  for (const [to, line] of [["backend", `delete ${profileId}`], ["backend", ` ban ${profileId}`], ["backend", "help"],
+    ["proxy", "match-stop 1"], ["proxy", "playlist-save {}"], ["constructor", "player"]]) {
+    assert.ok((await askHub(to, line)).error, `${to}: ${line}`);
+  }
 
   // 5) Region-aware matchmaking: prefers same region before spillover, spills over after spilloverMs,
   // and MatchAllocations hosts the match on the optimal extension VPS.
@@ -204,4 +217,296 @@ test("ExtensionHub authenticates workers, routes closest VPS, and supports regio
   assert.equal(started.region, "NA-East");
   assert.equal(state.matches.get(pA.auth.claims.gameSessionId).endpoint.address, "203.0.113.10");
   assert.equal(state.matches.get(pC.auth.claims.gameSessionId).endpoint.address, "203.0.113.10");
+  // The location blob opens the game information: its length, then the proxy ID that stands for US East.
+  assert.equal(state.matches.get(pA.auth.claims.gameSessionId).gameInfo.readUInt32LE(1), 103);
+});
+
+test("the proxy list names the regions only when regional servers are on", () => {
+  const settings = { publicAddress: "192.0.2.1", proxyPort: 11005, pingPort: 11006, proxyId: 0 };
+  const rows = (extensions) => {
+    const list = proxyList({ ...settings, extensions });
+    const reader = new Reader(list.subarray(list.indexOf(settings.publicAddress) + settings.publicAddress.length));
+    const found = Array.from({ length: reader.number() }, () => Array.from({ length: 5 }, () => reader.number()));
+    reader.done();
+    return found;
+  };
+  assert.deepEqual(rows(null), [[0, 11005, 0, 0, 0], [0, 11006, 0, 1, 0]]);
+  const regional = rows({ localRegion: "EU" });
+  assert.deepEqual(regional.slice(0, 2), [[0, 11005, 0, 0, 5], [0, 11006, 0, 1, 5]]);
+  assert.deepEqual(regional.find((row) => row[2] === regionProxyId("NA-East")), [0, 11006, 103, 1, 3]);
+  assert.equal(regionProxyId("us-east"), 103);
+  assert.equal(regionProxyId("Moon"), 0);
+});
+
+const BUILD = "main_1963";
+const LOCAL = { address: "185.246.152.87", port: 20003, connectionType: 1 };
+
+/// A hub with a US worker, a player in its menu and two players in a match on it.
+async function outage(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-outage-"));
+  const key = ticketKey("22".repeat(32));
+  const world = { now: Date.now(), alive: true, granted: [], events: [], sockets: [], posts: [] };
+  const clock = () => world.now;
+  const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(), hosting: { dedicated: true, p2p: false } };
+  const settings = { listenAddress: "127.0.0.1", publicAddress: LOCAL.address, authDirectory: dir, matchKey: key, gameServer: () => LOCAL,
+    extensions: { port: 0, secret: "super-secret-extension-key-1234", localRegion: "EU", localLabel: "EU (Main)", spilloverMs: 20_000,
+      tlsCert: path.join(CERTS_DIR, "probe-server.pem"), tlsKey: path.join(CERTS_DIR, "probe-server-key.pem"), rules: {} } };
+  const hub = new ExtensionHub({ settings, state, run: (line) => ({ ran: line }), clock, alive: async () => world.alive,
+    post: (text) => world.posts.push(text), backend: async (line) => { world.granted.push(line); return {}; }, log: (event, fields) => world.events.push({ event, ...fields }) });
+  const port = await hub.listen();
+  clearInterval(hub.timer);
+  const playlists = new Playlists(SERVER_INI);
+  const menu = (session) => hub.endpointForPlayer(session, LOCAL);
+  state.matchmaking = new Matchmaking({ limit: 64, lobbyMs: 600_000, votingMs: 25_000, playerWaitMs: 30_000, bots: true, playlists, extensions: hub, clock });
+  state.allocations = new MatchAllocations({ matchmaking: state.matchmaking, matches: state.matches, issuedTokens: state.issuedTokens, key,
+    gameServer: menu, matchServer: () => LOCAL, groupChannels: state.groupChannels, extensions: hub, hosting: state.hosting, clock });
+  t.after(async () => {
+    for (const socket of world.sockets) socket.destroy();
+    await hub.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const worker = async (run = "cd".repeat(16), version = "", answer = "welcome") => {
+    const socket = await connectTls(port);
+    world.sockets.push(socket);
+    const ask = async (message) => { socket.write(`${JSON.stringify(message)}\n`); return nextLine(socket); };
+    const welcome = await ask({ t: "hello", protocol: 1, secret: settings.extensions.secret, id: "na-east-1", region: "NA-East",
+      publicAddress: "203.0.113.10", pingPort: 20001, endpoints: { [BUILD]: 20003 }, run, version });
+    assert.equal(welcome.t, answer);
+    let id = 0;
+    return { socket, welcome, console: (to, line) => ask({ t: "ask", id: ++id, to, line }),
+      ping: (fields = {}) => ask({ t: "ping", at: 0, worlds: 1, players: 2, ...fields }), send: (message) => socket.write(`${JSON.stringify(message)}\n`) };
+  };
+  const player = (name, pings = { local: 120, "na-east-1": 20 }) => {
+    const token = `login-${name}`, sent = [];
+    const session = { expires: world.now + 3_600_000, menuTokenSeq: 1, claims: { sid: randomUUID(), profileId: randomUUID(), gameSessionId: randomUUID(),
+      nameOnPlatform: name, appBuildId: BUILD, pings } };
+    state.issuedTokens.set(token, session);
+    state.groupChannels.add({ groupSession: session, groupToken: token, playTokenRequest: Buffer.alloc(32, 1), channel: 1, push: (data) => sent.push(data.toString("latin1")) });
+    session.menuWorker = menu(session).worker;
+    const { profileId: profile, gameSessionId } = session.claims;
+    const admit = (link, purpose) => link.console("proxy", `admit ${token} ${issueTicket(key, purpose, BUILD, token, { profile, name })} ${BUILD}`);
+    return { token, session, profile, gameSessionId, sent, admit };
+  };
+  const match = (players) => {
+    const tdm = playlists.forBuild(BUILD).find((playlist) => playlist.key === "tdm");
+    for (const { session, token } of players) {
+      // Players of another region join a waiting lobby after the spillover time.
+      if (state.matchmaking.lobbies.size) world.now += 21_000;
+      state.matchmaking.join({ push() {} }, session, [{ id: nativeGuid(tdm.id) }], token);
+    }
+    const [lobby] = state.matchmaking.lobbies.values();
+    state.matchmaking.startVoting(lobby.id);
+    state.matchmaking.finishVoting(lobby.id, 0);
+    return state.allocations.start(lobby.id, true);
+  };
+  const settle = async (ready) => {
+    for (let wait = 0; !ready(); wait++) { assert.ok(wait < 200, "timed out"); await new Promise((resolve) => setTimeout(resolve, 5)); }
+  };
+  /// Passes time in the hub's steps, letting its probes answer.
+  const pass = async (seconds) => { for (let i = 0; i < seconds; i++) { world.now += 1000; hub.tick(); await new Promise((resolve) => setImmediate(resolve)); } };
+  return { world, state, settings, hub, worker, player, match, settle, pass, menu, lost: () => world.events.filter(({ event }) => event === "extension-lost") };
+}
+
+test("players of a dead extension server keep their XP and return to a menu elsewhere", async (t) => {
+  const { world, state, hub, worker, player, match, pass, menu, lost } = await outage(t);
+  const us = await worker();
+  const idle = player("Idle"), one = player("One"), two = player("Two");
+  assert.equal((await idle.admit(us, "menu")).ok.profile, idle.profile);
+  const running = match([one, two]);
+  assert.equal(running.extensionId, "na-east-1");
+  for (const { admit } of [one, two]) assert.equal((await admit(us, `match-${running.id}`)).ok.match.id, running.id);
+  us.send({ t: "progress", match: running.id, players: { [one.profile]: { xp: 700, weapons: {}, characters: {} }, [two.profile]: { xp: 90_000_000 }, [idle.profile]: { xp: 500 } } });
+  await us.ping();
+  world.now += 60_000;
+  await us.ping();
+
+  // The server hangs: its link stays open, but neither it nor its ping port answers.
+  world.alive = false;
+  await pass(4);
+  assert.equal(menu(idle.session), LOCAL, "new players already go elsewhere");
+  await pass(3);
+  assert.equal(lost().length, 1);
+  assert.equal(lost()[0].returned, 3);
+  for (const { sent } of [idle, one, two]) {
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].includes(LOCAL.address) && !sent[0].includes("203.0.113.10"));
+  }
+  assert.equal(state.matches.size, 0);
+  assert.equal(state.allocations.running.size, 0);
+  assert.ok(world.granted.includes(`grant-xp ${one.profile} 700`));
+  const limited = Number(world.granted.find((line) => line.startsWith(`grant-xp ${two.profile}`)).split(" ")[2]);
+  assert.ok(limited > 0 && limited <= 2000, "a worker cannot invent experience");
+  assert.ok(!world.granted.some((line) => line.includes(idle.profile)));
+
+  // Back online it first has to stay up; each further loss doubles the pause.
+  world.alive = true;
+  const back = await worker("ef".repeat(16));
+  assert.equal(menu(idle.session), LOCAL);
+  world.now += 61_000;
+  await back.ping();
+  assert.equal(menu(idle.session).worker, "na-east-1");
+  assert.equal(hub.snapshot().workers[0].status, "ready");
+});
+
+test("a broken link alone does not end matches, a restart does", async (t) => {
+  const { world, state, worker, player, match, settle, pass, menu, lost, hub } = await outage(t);
+  const us = await worker();
+  const one = player("One"), two = player("Two");
+  const running = match([one, two]);
+  us.socket.destroy();
+  await settle(() => hub.status(hub.workers.get("na-east-1")) === "missing");
+  await pass(20);
+  assert.equal(menu(one.session), LOCAL);
+  assert.equal(state.allocations.canLateJoin(state.allocations.running.get(running.id)), false);
+  const again = await worker();
+  assert.equal(again.welcome.resumed, true);
+  assert.equal(lost().length, 0);
+  assert.ok(state.allocations.running.has(running.id));
+  assert.equal(menu(one.session).worker, "na-east-1");
+
+  await worker("99".repeat(16));
+  assert.equal(lost()[0].reason, "it restarted");
+  assert.equal(state.allocations.running.size, 0);
+  assert.equal(one.sent.length, 1);
+  assert.equal(world.events.filter(({ event }) => event === "extension-return-failed").length, 0);
+});
+
+test("a stopped server hands over its players and may return at once", async (t) => {
+  const { hub, worker, player, settle, menu, lost } = await outage(t);
+  const us = await worker();
+  const idle = player("Idle");
+  us.send({ t: "quit" });
+  await settle(() => lost().length === 1);
+  assert.equal(idle.sent.length, 1);
+  assert.equal(idle.session.menuWorker, undefined);
+  await worker("ef".repeat(16));
+  assert.equal(menu(idle.session).worker, "na-east-1");
+  hub.drain("na-east-1", true);
+  assert.equal(menu(idle.session), LOCAL);
+  hub.drain("na-east-1", false);
+  assert.equal(menu(idle.session).worker, "na-east-1");
+});
+
+test("a throttled server gets no new players but keeps its matches", async (t) => {
+  const { world, state, worker, player, match, menu, lost } = await outage(t);
+  const us = await worker();
+  const one = player("One"), two = player("Two");
+  match([one, two]);
+  const report = async (fields, seconds) => { for (let i = 0; i < seconds; i++) { world.now += 1000; await us.ping(fields); } };
+  await report({ measured: 2, strained: 2 }, 20);
+  await report({ measured: 10, strained: 4 }, 20);
+  await report({ measured: 10, strained: 8 }, 5);
+  assert.equal(menu(one.session).worker, "na-east-1", "few players, a minority or a short dip do not count");
+  await report({ measured: 10, strained: 8 }, 10);
+  assert.equal(menu(one.session), LOCAL);
+  assert.equal(state.allocations.running.size, 1);
+  await report({ measured: 10, strained: 0 }, 301);
+  assert.equal(menu(one.session).worker, "na-east-1");
+  assert.equal(lost().length, 0);
+});
+
+test("players who cannot join a server are moved, and several of them take it out of use", async (t) => {
+  const { world, hub, worker, player, menu, lost } = await outage(t);
+  const us = await worker();
+  const joined = player("Joined"), blocked = player("Blocked");
+  await joined.admit(us, "menu");
+  const pass = async (seconds) => { for (let i = 0; i < seconds && !lost().length; i++) { world.now += 1000; await us.ping(); hub.tick(); } };
+  await pass(22);
+  assert.equal(joined.sent.length, 0);
+  assert.equal(blocked.sent.length, 1);
+  assert.equal(menu(blocked.session), LOCAL);
+  player("Second"); player("Third");
+  await pass(22);
+  assert.equal(lost()[0].reason, "players cannot join it");
+});
+
+test("a worker only acts for players who were sent to it", async (t) => {
+  const { world, worker, player, match } = await outage(t);
+  const us = await worker();
+  const one = player("One"), two = player("Two"), stranger = player("Stranger");
+  const running = match([one, two]);
+  await one.admit(us, `match-${running.id}`);
+  for (const [to, line] of [["backend", `player ${stranger.profile} ${BUILD}`], ["backend", `grant-xp ${stranger.profile} 5`],
+    ["proxy", `menu ${stranger.profile}`], ["proxy", `matchmaking-token ${stranger.gameSessionId}`], ["proxy", `match-joinable ${randomUUID()} 0`]])
+    assert.match((await us.console(to, line)).error, /not on this server/u, line);
+  world.now += 120_000;
+  // The result arrives after the player has already reached the menu, and only once.
+  assert.equal((await one.admit(us, "menu")).ok.profile, one.profile);
+  const result = `match-complete ${one.profile} ${JSON.stringify({ xpGained: 1200, note: "two  spaces" })}`;
+  assert.deepEqual((await us.console("backend", result)).ok, {});
+  const saved = JSON.parse(world.granted.at(-1).slice(world.granted.at(-1).indexOf("{")));
+  assert.deepEqual([saved.xpGained, saved.note], [1200, "two  spaces"]);
+  assert.match((await us.console("backend", result)).error, /already recorded/u);
+});
+
+test("a match on this machine stays here when its first player's menu runs on an extension server", async (t) => {
+  const { state, worker, player, match } = await outage(t);
+  await worker();
+  const first = player("First", { local: 60, "na-east-1": 50 }), second = player("Second", { local: 20, "na-east-1": 150 });
+  assert.equal(first.session.menuWorker, "na-east-1");
+  const running = match([first, second]);
+  assert.equal(running.extensionId, "local");
+  for (const { gameSessionId } of [first, second]) assert.equal(state.matches.get(gameSessionId).endpoint.address, LOCAL.address);
+});
+
+test("an outdated worker is told the version to install, and the team hears of one that stays away", async (t) => {
+  const { world, settings, worker, pass } = await outage(t);
+  settings.extensions.requiredVersion = "v2";
+  const { welcome: refused } = await worker("cd".repeat(16), "v1", "refused");
+  assert.equal(refused.wantedVersion, "v2");
+  await pass(300);
+  assert.deepEqual(world.posts, [], "an update in progress is no problem");
+  await worker("cd".repeat(16), "v1", "refused");
+  await pass(301);
+  assert.equal(world.posts.length, 1);
+  assert.match(world.posts[0], /na-east-1.*runs version v1 instead of v2/u);
+  await worker("ef".repeat(16), "v2");
+  assert.equal(world.posts.length, 2);
+  await pass(5);
+  assert.equal(world.posts.length, 2);
+});
+
+test("workers send the scoreboards and sessions of their own players while the panel asks for them", async (t) => {
+  const { world, hub, worker, player, match } = await outage(t);
+  const us = await worker();
+  assert.equal((await us.ping()).watched, false);
+  const one = player("One"), two = player("Two");
+  const running = match([one, two]);
+  assert.deepEqual(hub.scoreboards(), []);
+  assert.equal((await us.ping()).watched, true);
+  await us.ping({ scoreboards: [{ match: running.id, players: [] }, { match: "another", players: [] }, null] });
+  assert.deepEqual(hub.scoreboards().map((board) => board.match), [running.id]);
+  await one.admit(us, `match-${running.id}`);
+  await us.ping({ sessions: [one, two].map(({ profile }) => ({ player: { profile }, world: "match" })) });
+  assert.deepEqual(hub.sessions(), [{ profile: one.profile, world: "match", server: "NA-East" }]);
+  world.now += 6000;
+  assert.equal((await us.ping()).watched, false);
+});
+
+test("a Discord alert is sent again when Discord does not take it", async (t) => {
+  const bodies = [], failures = [];
+  let delivered;
+  const done = new Promise((resolve) => { delivered = resolve; });
+  const server = require("node:http").createServer((request, response) => {
+    let body = "";
+    request.on("data", (data) => { body += data; });
+    request.on("end", () => {
+      bodies.push(JSON.parse(body));
+      response.writeHead(bodies.length === 1 ? 500 : 204).end();
+      if (bodies.length === 2) delivered();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  let now = 0;
+  const post = discordPost(`http://127.0.0.1:${server.address().port}/`, (event, detail) => failures.push(detail), 5);
+  const alerts = new ExtensionAlerts({ post, clock: () => now });
+  alerts.away("us", "it does not answer");
+  alerts.tick();
+  assert.equal(bodies.length, 0, "a restart takes a moment");
+  now = 600_000;
+  alerts.tick();
+  await done;
+  assert.match(bodies[1].content, /us.*does not answer/u);
+  assert.deepEqual(failures, [{ status: 500 }]);
 });

@@ -8,6 +8,7 @@ mod datapacks;
 mod matches;
 mod playlists;
 mod rewards;
+mod scoreboard;
 mod services;
 mod settings;
 

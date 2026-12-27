@@ -88,7 +88,7 @@ function handleServerList(
         varint(LOCAL_SERVER_ID),
         string(instance),
         localGrant(match?.ticket ?? menuTicket(key, channel)),
-        locationInstance(instance),
+        locationInstance(instance, gameServer),
         gameServerEndpoint(gameServer),
       ]),
     );

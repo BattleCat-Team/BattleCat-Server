@@ -17,14 +17,16 @@ const inParty = (member, members) => Boolean(member.partyId) && members.some(oth
 
 class MatchAllocations {
   /// `hosts` chooses the player whose PC runs each match (p2p/hosts.cjs); without it every match runs on `gameServer`.
+  /// `matchServer` is this machine's own; `gameServer` is where the menu runs, which may be an extension VPS.
   /// `hosting` lets hybrid servers toggle dedicated/p2p routing live without restarting.
-  constructor({ matchmaking, matches, issuedTokens, key, gameServer, groupChannels, hosts = null, extensions = null,
+  constructor({ matchmaking, matches, issuedTokens, key, gameServer, matchServer = gameServer, groupChannels, hosts = null, extensions = null,
     hosting = { dedicated: !hosts, p2p: Boolean(hosts) }, winnerShownMs = WINNER_SHOWN_MS, clock = Date.now }) {
     this.matchmaking = matchmaking;
     this.matches = matches;
     this.issuedTokens = issuedTokens;
     this.key = key;
     this.gameServer = gameServer;
+    this.matchServer = matchServer;
     this.groupChannels = groupChannels;
     this.winnerShownMs = winnerShownMs;
     this.clock = clock;
@@ -86,7 +88,7 @@ class MatchAllocations {
     for (const { team } of placements) rosterTeamSizes[team]++;
     const firstSession = members.length ? this.issuedTokens.get(members[0].authentication) : null;
     const chosenExtension = !p2p && this.extensions && firstSession
-      ? this.extensions.chooseForLobby(members, lobby.build, resolveGameServer(this.gameServer, firstSession))
+      ? this.extensions.chooseForLobby(members, lobby.build, resolveGameServer(this.matchServer, firstSession))
       : null;
     // Complete every credential and placement before publishing any assignment.
     const pending = members.map((member, index) => {
@@ -97,7 +99,7 @@ class MatchAllocations {
       if (this.matches.has(member.gameSession)) throw Error("A player already has a gameplay assignment");
       const endpoint = hosting
         ? this.hosts.endpoint(hosting.host, member.profile)
-        : chosenExtension ? chosenExtension.endpoint : resolveGameServer(this.gameServer, session);
+        : chosenExtension ? chosenExtension.endpoint : resolveGameServer(this.matchServer, session);
       const ticket = issueTicket(this.key, `match-${matchId}`, lobby.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(matchId), endpoint, instance);
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
@@ -222,6 +224,7 @@ class MatchAllocations {
 
   canLateJoin(record, now = this.clock()) {
     if (!record.joinable) return false;
+    if (record.extensionId && !this.extensions.accepts(record.extensionId)) return false;
     const active = record.players.filter(p => !["left", "failed"].includes(p.state));
     if (!active.length || active.length >= record.capacity) return false;
     if (record.inGameAt !== null) {
@@ -249,6 +252,7 @@ class MatchAllocations {
     const preferredRegion = !allCanP2p && this.extensions ? members[0].region : null;
     for (const record of this.running.values()) {
       if (record.build !== build || (record.p2p && !allCanP2p) || !this.canLateJoin(record, now)) continue;
+      if (record.extensionId && !this.extensions.canReach(members, record.extensionId)) continue;
       if (record.p2p && this.hosts && !this.hosts.canJoin(record, [...profiles])) continue;
       if (!selected.some(p => p.screen !== 6 && p.modes.includes(record.mode) && p.maps.includes(record.map))) continue;
       const active = record.players.filter(p => !["left", "failed"].includes(p.state));
@@ -291,8 +295,8 @@ class MatchAllocations {
       const endpoint = record.p2p
         ? this.hosts.endpointIn(record, member.profile)
         : record.extensionId && this.extensions
-          ? this.extensions.endpointById(record.extensionId, record.build, resolveGameServer(this.gameServer, session))
-          : resolveGameServer(this.gameServer, session);
+          ? this.extensions.endpointById(record.extensionId, record.build, resolveGameServer(this.matchServer, session))
+          : resolveGameServer(this.matchServer, session);
       const ticket = issueTicket(this.key, `match-${record.id}`, record.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
       const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,

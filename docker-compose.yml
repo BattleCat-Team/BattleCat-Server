@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        BATTLECAT_VERSION: "${BATTLECAT_VERSION:-}"
     container_name: battlecat-server
     restart: unless-stopped
     ports:
@@ -80,6 +82,7 @@ services:
       XD_EXTENSIONS_SPILLOVER_SECONDS: "${XD_EXTENSIONS_SPILLOVER_SECONDS:-20}"
       XD_EXTENSIONS_ENFORCE_VERSION: "${XD_EXTENSIONS_ENFORCE_VERSION:-true}"
       XD_EXTENSIONS_REQUIRED_VERSION: "${XD_EXTENSIONS_REQUIRED_VERSION:-}"
+      XD_EXTENSIONS_WEBHOOK: "${XD_EXTENSIONS_WEBHOOK:-}"
       XD_COLLISION_CACHE_MAPS: "${XD_COLLISION_CACHE_MAPS:-4}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
     volumes:

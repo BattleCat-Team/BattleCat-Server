@@ -31,6 +31,12 @@
     <None Include="src\debug-match.cjs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\extension-alerts.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\extensions.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\log.cjs">
       <Filter>src</Filter>
     </None>
@@ -128,6 +134,12 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\console.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\departure.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\extensions.test.cjs">
       <Filter>test</Filter>
     </None>
     <None Include="test\fixtures\season2-practice-request.hex">

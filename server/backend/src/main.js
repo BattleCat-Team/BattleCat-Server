@@ -17,7 +17,8 @@ import { createFederationClient } from "./federation/client.js";
 import ubi from "./ubi.cjs";
 
 const config = loadConfig();
-const logger = createLogger({ filePath: config.logFile, level: config.logLevel });
+// start_services.cjs redirects the console into a file without a size limit, so only a terminal gets a copy.
+const logger = createLogger({ filePath: config.logFile, level: config.logLevel, consoleOutput: Boolean(process.stdout.isTTY) });
 let wsServer = null;
 
 const federationRole = config.federation?.role ?? "standalone";

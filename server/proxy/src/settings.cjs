@@ -26,10 +26,17 @@ function botsEnabled(text) {
   return setting !== "off";
 }
 
+/// What a player can earn on servers outside this machine.
+function xpLimits(env) {
+  const limit = (name, fallback) => integer(env, name, fallback, 0, 5_000_000);
+  return { maxXpPerMinute: limit("XD_MAX_XP_PER_MINUTE", 1500), maxMatchXp: limit("XD_MAX_MATCH_XP", 25000),
+    maxWeaponXpPerMatch: limit("XD_MAX_WEAPON_XP_PER_MATCH", 15000), maxHourlyXp: limit("XD_MAX_HOURLY_XP", 60000),
+    minMatchSeconds: limit("XD_MIN_MATCH_SECONDS", 30) };
+}
+
 /// Player-hosted matches (src/p2p); null runs every world on the configured game server instead.
 function peerSettings(env, port) {
   if (!env.XD_PEER_PORT) return null;
-  const limit = (name, fallback) => integer(env, name, fallback, 0, 5_000_000);
   return Object.freeze({
     port: port("XD_PEER_PORT"),
     relay: env.XD_PEER_RELAY !== "false",
@@ -40,9 +47,7 @@ function peerSettings(env, port) {
     tlsCert: env.TLS_CERT,
     tlsKey: env.TLS_KEY,
     rules: Object.fromEntries(RULES.filter(name => env[name]).map(name => [name, env[name]])),
-    xpLimits: { maxXpPerMinute: limit("XD_MAX_XP_PER_MINUTE", 1500), maxMatchXp: limit("XD_MAX_MATCH_XP", 25000),
-      maxWeaponXpPerMatch: limit("XD_MAX_WEAPON_XP_PER_MATCH", 15000), maxHourlyXp: limit("XD_MAX_HOURLY_XP", 60000),
-      minMatchSeconds: limit("XD_MIN_MATCH_SECONDS", 30) },
+    xpLimits: xpLimits(env),
   });
 }
 
@@ -56,9 +61,12 @@ function extensionSettings(env, port) {
     localRegion: String(env.XD_EXTENSIONS_LOCAL_REGION || "EU").trim().slice(0, 32) || "EU",
     localLabel: String(env.XD_EXTENSIONS_LOCAL_LABEL || "EU (Main)").trim().slice(0, 64) || "EU (Main)",
     localPingPort: port("PORT", 443),
+    xpLimits: xpLimits(env),
     spilloverMs: integer(env, "XD_EXTENSIONS_SPILLOVER_SECONDS", 20, 0, 120) * 1000,
     enforceVersion: env.XD_EXTENSIONS_ENFORCE_VERSION !== "false",
-    requiredVersion: String(env.XD_EXTENSIONS_REQUIRED_VERSION || "").trim() || null,
+    /// Workers run the version of this server; a build without one accepts any.
+    requiredVersion: String(env.XD_EXTENSIONS_REQUIRED_VERSION || env.BATTLECAT_VERSION || "").trim() || null,
+    webhook: env.XD_EXTENSIONS_WEBHOOK || null,
     tlsCert: env.TLS_CERT,
     tlsKey: env.TLS_KEY,
     rules: Object.fromEntries(RULES.filter(name => env[name]).map(name => [name, env[name]])),

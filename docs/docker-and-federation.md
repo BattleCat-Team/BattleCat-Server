@@ -127,6 +127,20 @@ Official Extension VPS servers are community-provided VPS instances under the Ba
 - Menus & Practice Zone run on the player's closest extension VPS.
 - Matchmaking prefers same-region lobbies and spills over to the lowest-ping cross-region lobby after `SpilloverSeconds` (default 20s); each match is hosted on the extension VPS with the lowest average/worst-case ping for its lobby.
 
+When an extension VPS fails, its players move instead of getting stuck:
+
+| What happens | What Main does |
+| --- | --- |
+| Crash, power loss, freeze, expired VPS | After about 1 to 8 seconds everyone on it returns to a menu on the next best server. Running matches end; XP from the last report (every 10 seconds) is kept. |
+| Only the link to Main breaks | Matches go on for up to 40 seconds while the worker reconnects; new players go elsewhere. |
+| Throttled network or overload | When half of at least 3 measured players have over 5 % loss or 100 ms extra delay for 10 seconds, new players go elsewhere until 5 minutes after it ends. Matches go on. |
+| Players cannot reach the game port | A player who has not joined within 20 seconds is moved; after 3 such players the VPS is taken out of use. |
+| Planned end or maintenance | `extension-drain <id> on` in Main's proxy console stops new players and matches; `off` undoes it. A restart of the proxy forgets it. |
+
+After a failure the VPS gets no players for 1 minute, doubled with every further failure within an hour (at most 30
+minutes). A worker can only act for players who were sent to it, with the XP limits of player-hosted matches, because
+others may have access to the VPS.
+
 ### 1. Enable the Extension Hub on Main
 In Main's `.env` (or `server.ini` `[Extensions]`):
 ```env
@@ -136,6 +150,8 @@ XD_EXTENSIONS_LOCAL_REGION=EU
 XD_EXTENSIONS_LOCAL_LABEL=EU (Main)
 XD_EXTENSIONS_SECRET=<generate-a-long-random-secret>
 XD_EXTENSIONS_SPILLOVER_SECONDS=20
+XD_EXTENSIONS_WEBHOOK=<discord-webhook>
+BATTLECAT_VERSION=<version-of-this-server>
 ```
 Print Main's 64-hex SPKI certificate pin (for `XD_EXTENSION_KEY`):
 ```bash
@@ -143,8 +159,17 @@ openssl x509 -in server/certs/probe-server.pem -pubkey -noout | openssl pkey -pu
 ```
 
 ### 2. Deploy a Community-Provided Extension VPS (via SSH)
-Clone `BattleCat-Server`, place the game data packs in `./data`, set `.env`:
+Publish the worker image from a checkout with all data packs in `./data`. It holds the game server and the map data, so
+the registry must be **private**; each VPS signs in once with an account or token that can only read (`docker login`).
+```bash
+docker build --target worker --build-arg BATTLECAT_VERSION=<version> -t <image>:<version> .
+docker push <image>:<version>
+```
+On the VPS, copy `docker-compose.extension.yml` to `/opt/battlecat/docker-compose.yml` and `tools/extension/update.sh` next
+to it, then create `/opt/battlecat/.env`:
 ```env
+XD_EXTENSION_IMAGE=<image>
+BATTLECAT_VERSION=<version>
 XD_EXTENSION_HUB=185.246.152.87:11009
 XD_EXTENSION_KEY=<64-hex-spki-pin-from-main>
 XD_EXTENSION_SECRET=<same-secret-as-main>
@@ -154,14 +179,28 @@ XD_EXTENSION_LABEL=North America (East)
 XD_EXTENSION_PUBLIC_ADDRESS=<vps-public-ip>
 XD_EXTENSION_PING_PORT=20001
 ```
-Start the worker:
+The game shows a server's region in the HUD only for these codes: `US-West`, `US-Central`, `US-East` (or `NA-…`), `SA`, `EU`,
+`ME`, `Asia`, `AUS` (or `OCE`) and `AFR`. The same goes for `XD_EXTENSIONS_LOCAL_REGION`.
+
+Start the worker, and copy `battlecat-update.service` and `battlecat-update.timer` to `/etc/systemd/system`:
 ```bash
-docker compose -f docker-compose.extension.yml up -d --build
+docker compose up -d
+systemctl enable --now battlecat-update.timer
 ```
 Check connected extension workers from Main's proxy console (`127.0.0.1:20097`):
 ```bash
 docker exec battlecat-server node -e 'const n=require("net").connect(20097,"127.0.0.1",()=>n.write("extensions\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 ```
+
+### 3. Update Main and every extension VPS
+1. Publish the worker image with a new version (step 2).
+2. Set the same `BATTLECAT_VERSION` in Main's `.env` and update Main (`docker compose up -d --build`).
+
+Main refuses workers of another version and tells them the one it needs; each VPS then installs that image by itself
+within about a minute and retries until it works. Going back to an older version works the same way. Until then its
+players use other servers. A VPS that is away for 10 minutes, for example because its update fails, is reported to the
+Discord webhook; `journalctl -u battlecat-update` on the VPS shows why. Main only knows a VPS that has connected since
+Main started. A Main without `BATTLECAT_VERSION` accepts every version and updates none.
 
 ## Backups
 

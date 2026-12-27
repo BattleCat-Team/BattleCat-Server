@@ -344,6 +344,9 @@
     <None Include="src\game\instance_power_ups.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_scoreboard.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\instance_shots.rs">
       <Filter>src\game</Filter>
     </None>
@@ -569,6 +572,9 @@
     <None Include="src\session\packets.rs">
       <Filter>src\session</Filter>
     </None>
+    <None Include="src\session\recent.rs">
+      <Filter>src\session</Filter>
+    </None>
     <None Include="src\tickets.rs">
       <Filter>src</Filter>
     </None>
@@ -601,6 +607,9 @@
     </None>
     <None Include="src\wire\mod.rs">
       <Filter>src\wire</Filter>
+    </None>
+    <None Include="src\worker.rs">
+      <Filter>src</Filter>
     </None>
     <None Include="test\fixtures\aegis-dome-create.hex">
       <Filter>test\fixtures</Filter>
@@ -1266,6 +1275,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-npc-motion-stop.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-object-damage-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-outfit-inventory.hex">

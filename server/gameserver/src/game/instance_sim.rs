@@ -464,7 +464,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let mut events = log.watch();
     let instances = Arc::new(Instances::new(1, 30, HitChecks::Block).with_bots(Some(config.difficulty)).headless());
     let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: &build.name, members: Vec::new(), joining: Vec::new(),
-        match_id: Some(plan.id), profiles: Default::default(), load: 0.0, slowest_tick: Duration::ZERO }));
+        match_id: Some(plan.id), profiles: Default::default(), load: 0.0, slowest_tick: Duration::ZERO, scoreboard: None }));
     let mut instance = Instance::new(run_index as u64, Some(plan), Vec::new(), TICK_STEP, status, log, instances);
     instance.fill_bots(build, plan);
     ensure!(!instance.members.is_empty(), "no bots were spawned for {}/{}", config.map, config.mode);

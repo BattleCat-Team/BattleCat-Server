@@ -1,7 +1,6 @@
 .git
 build/
 output/
-data/
 server/certs/
 server/logs/
 server/panel/

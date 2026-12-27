@@ -180,6 +180,7 @@ impl Instance {
         }
         let (shooter_conn, victim_conn) = (self.members[shooter].member.conn(), self.members[victim].member.conn());
         let enemies: Vec<usize> = if wound.killed { self.enemies(shooter) } else { Vec::new() };
+        let bot = self.members[victim].member.brain.is_some();
         let kill = wound.killed.then(|| self.kill(shooter, victim, &hit, wound.position, burn));
         let member = &mut self.members[shooter].member;
         member.stats.damage += wound.health_lost;
@@ -193,6 +194,7 @@ impl Instance {
         }
         let kill = kill.map(|kill| {
             member.stats.kills += 1;
+            member.stats.player_kills += i32::from(!bot);
             member.stats.savior_kills += i32::from(kill.savior);
             let (streak, score, weapon_xp) = count_kill(member, weapon, &hit, kill.savior, kill.objective);
             Kill { streak, score, weapon_xp, ..kill }

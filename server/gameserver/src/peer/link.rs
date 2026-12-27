@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -97,7 +98,8 @@ impl Link {
         server: SocketAddr,
         pin: &str,
         hello: Value,
-        stats: Arc<dyn Fn() -> (usize, usize) + Send + Sync>,
+        stats: Arc<dyn Fn(bool) -> WorkerStats + Send + Sync>,
+        wanted_version: PathBuf,
         log: EventLog,
     ) -> anyhow::Result<(Arc<Self>, Welcome)> {
         let (outbox, messages) = mpsc::unbounded_channel();
@@ -111,7 +113,7 @@ impl Link {
             connectivity: Mutex::new(Connectivity { nat: super::stun::Nat::Open, addresses: Vec::new(), local: Vec::new() }),
         });
         let tls = tls(pin)?;
-        let mut connection = WorkerConnection { link: link.clone(), server, tls, hello, stats, log, messages };
+        let mut connection = WorkerConnection { link: link.clone(), server, tls, hello, stats, wanted_version, log, messages };
         let (stream, welcome) = connection.open().await?;
         tokio::spawn(connection.keep(stream));
         Ok((link, welcome))
@@ -329,12 +331,29 @@ impl Connection {
     }
 }
 
+/// What an extension worker reports about itself with every ping.
+#[derive(Default, serde::Serialize)]
+pub struct WorkerStats {
+    pub worlds: usize,
+    pub players: usize,
+    /// Players whose connection could be judged, and those of them with a bad one.
+    pub measured: usize,
+    pub strained: usize,
+    /// These only while the panel looks at them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoreboards: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Value>,
+}
+
 struct WorkerConnection {
     link: Arc<Link>,
     server: SocketAddr,
     tls: tokio_rustls::TlsConnector,
     hello: Value,
-    stats: Arc<dyn Fn() -> (usize, usize) + Send + Sync>,
+    stats: Arc<dyn Fn(bool) -> WorkerStats + Send + Sync>,
+    /// Where to leave the version the hub asks for; tools/extension/update.sh installs it.
+    wanted_version: PathBuf,
     log: EventLog,
     messages: mpsc::UnboundedReceiver<String>,
 }
@@ -351,8 +370,17 @@ impl WorkerConnection {
             (&mut stream).take(MAX_LINE).read_line(&mut line).await?;
             let answer: Value = serde_json::from_str(&line).context("the extension hub closed the connection")?;
             match answer["t"].as_str() {
-                Some("welcome") => Ok((stream, serde_json::from_value::<Welcome>(answer)?)),
-                Some("refused") => Err(anyhow::Error::new(Refused(answer["reason"].as_str().unwrap_or("The extension hub refused this worker").to_owned()))),
+                Some("welcome") => {
+                    // An update asked for earlier is no longer wanted.
+                    let _ = std::fs::remove_file(&self.wanted_version);
+                    Ok((stream, serde_json::from_value::<Welcome>(answer)?))
+                }
+                Some("refused") => {
+                    if let Some(version) = answer["wantedVersion"].as_str() {
+                        std::fs::write(&self.wanted_version, version).context("cannot store the wanted version")?;
+                    }
+                    Err(anyhow::Error::new(Refused(answer["reason"].as_str().unwrap_or("The extension hub refused this worker").to_owned())))
+                }
                 _ => bail!("unexpected answer from the extension hub"),
             }
         };
@@ -391,8 +419,9 @@ impl WorkerConnection {
     async fn serve(&mut self, stream: BufReader<Stream>) -> anyhow::Result<()> {
         let (read, mut write) = tokio::io::split(stream);
         let mut lines = BufReader::new(read);
-        let mut pings = tokio::time::interval(Duration::from_secs(4));
+        let mut pings = tokio::time::interval(PING);
         let (started, mut heard) = (Instant::now(), Instant::now());
+        let mut watched = false;
         let mut line = Vec::new();
         loop {
             tokio::select! {
@@ -404,7 +433,7 @@ impl WorkerConnection {
                     line.clear();
                     let id = message["id"].as_u64().unwrap_or(0);
                     match message["t"].as_str().unwrap_or("") {
-                        "pong" => {}
+                        "pong" => watched = message["watched"] == true,
                         "answer" => if let Some(waiting) = self.link.waiting.lock().expect("requests").remove(&id) {
                             let reply = match message["error"].as_str() {
                                 Some(error) => Err(error.to_owned()),
@@ -424,9 +453,9 @@ impl WorkerConnection {
                 }
                 Some(message) = self.messages.recv() => write.write_all(format!("{message}\n").as_bytes()).await?,
                 _ = pings.tick() => {
-                    ensure!(heard.elapsed() < Duration::from_secs(16), "the extension hub went silent");
-                    let (worlds, players) = (self.stats)();
-                    let ping = json!({"t": "ping", "at": started.elapsed().as_secs_f64() * 1000.0, "worlds": worlds, "players": players});
+                    ensure!(heard.elapsed() < SILENT, "the extension hub went silent");
+                    let mut ping = serde_json::to_value((self.stats)(watched))?;
+                    (ping["t"], ping["at"]) = ("ping".into(), (started.elapsed().as_secs_f64() * 1000.0).into());
                     write.write_all(format!("{ping}\n").as_bytes()).await?;
                 }
             }

@@ -88,16 +88,18 @@ function sharedPartyGuid(session, playerParty) {
   return party?.members.length > 1 ? nativeUuid(party.id) : undefined;
 }
 
-/// Location blob: uint32 proxy ID, then raw instance name and type strings.
-function locationInstance(name = LOCAL_INSTANCE_NAME) {
-  const blob = Buffer.concat([Buffer.alloc(4), rawString(name), rawString("pvp_zone")]);
+/// Location blob: uint32 proxy ID, then raw instance name and type strings. The HUD shows the proxy ID's region.
+function locationInstance(name = LOCAL_INSTANCE_NAME, gameServer = DEFAULT_GAME_SERVER) {
+  const proxyId = Buffer.alloc(4);
+  proxyId.writeUInt32LE(gameServer.proxyId ?? 0);
+  const blob = Buffer.concat([proxyId, rawString(name), rawString("pvp_zone")]);
   return Buffer.concat([varint(blob.length), blob]);
 }
 
 /// GameInfo begins with the location blob; field order follows the native parser.
 function localGameInfo(sessionGuid, gameServer = DEFAULT_GAME_SERVER, instance = LOCAL_INSTANCE_NAME) {
   return Buffer.concat([
-    locationInstance(instance),
+    locationInstance(instance, gameServer),
     gameServerEndpoint(gameServer),
     sessionGuid, // Native GameInfo +280: shared PvP session, also used for chat channel names.
     ZERO_GUID,
@@ -246,7 +248,11 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   const party = (match ? match.partyGuid : returning ? sharedPartyGuid(channel.groupSession, playerParty) : undefined)
     ?? body.subarray(0, 16);
   const response = serverPlayTokenResponse(body, party, gameServer, match, menuTicket);
-  if (!match) channel.groupSession.menuTokenSeq = (channel.groupSession.menuTokenSeq ?? 0) + 1;
+  if (!match) {
+    // The extension VPS that runs this player's menu; undefined on this machine.
+    channel.groupSession.menuWorker = gameServer.worker;
+    channel.groupSession.menuTokenSeq = (channel.groupSession.menuTokenSeq ?? 0) + 1;
+  }
   return { event: "group-server-play-token-replied", fields: { ...fields, bytes: response.length }, response };
 }
 
@@ -305,7 +311,9 @@ function prepareMenuReturn(profile, { matchKey, matches, groupChannels, gameServ
     ? issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims))
     : undefined;
   const party = sharedPartyGuid(channel.groupSession, playerParty) ?? channel.partyGuid ?? request.subarray(0, 16);
-  const response = serverPlayTokenResponse(request, party, resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
+  const menuServer = resolveGameServer(gameServer, channel.groupSession);
+  channel.groupSession.menuWorker = menuServer.worker;
+  const response = serverPlayTokenResponse(request, party, menuServer, undefined, menuTicket);
   return { games, channel, response };
 }
 
@@ -348,7 +356,9 @@ function recoverMenu(profile, { matchKey, matches, groupChannels, gameServer = D
     ? issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims))
     : undefined;
   const party = sharedPartyGuid(channel.groupSession, playerParty) ?? channel.partyGuid ?? request.subarray(0, 16);
-  const response = serverPlayTokenResponse(request, party, resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
+  const menuServer = resolveGameServer(gameServer, channel.groupSession);
+  channel.groupSession.menuWorker = menuServer.worker;
+  const response = serverPlayTokenResponse(request, party, menuServer, undefined, menuTicket);
   if (delayMs) {
     const tokenSeq = channel.groupSession.menuTokenSeq ?? 0;
     channel.groupSession.menuReturnUntil = now + delayMs + MENU_RETURN_WINDOW_MS;

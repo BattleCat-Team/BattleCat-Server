@@ -1,4 +1,5 @@
 //! Waiting lobbies and the host's map/mode plan, served by the proxy console.
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32};
@@ -6,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::admin::{Admin, Purpose};
+use crate::scoreboard::{self, Board, Column, Pick};
 
 #[derive(Default, Deserialize)]
 struct Snapshot {
@@ -62,6 +64,9 @@ struct RunningMatch {
     state: String,
     #[serde(default)]
     host: Option<String>,
+    /// Of the extension VPS that runs it.
+    #[serde(default)]
+    region: Option<String>,
     players: Vec<MatchPlayer>,
 }
 
@@ -74,9 +79,18 @@ struct Candidate { map: Option<String>, mode: Option<String>, random: bool, vote
 #[derive(Deserialize)]
 struct Player { profile: String, name: String }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View { Live, Lobbies, Playlists }
+
 pub struct Matches {
     pub playlists: crate::playlists::Editor,
-    edit_playlists: bool,
+    view: View,
+    /// Live scoreboards of the game server and of the extension VPS workers.
+    boards: Result<Vec<Board>, String>,
+    worker_boards: Vec<Board>,
+    sort: Column,
+    /// One list of the players of all matches instead of a list per match.
+    together: bool,
     snapshot: Snapshot,
     error: Option<String>,
     feedback: Option<(bool, String)>,
@@ -95,7 +109,7 @@ pub struct Matches {
 
 impl Default for Matches {
     fn default() -> Self {
-        Self { playlists: crate::playlists::Editor::default(), edit_playlists: false, snapshot: Snapshot::default(), error: None, feedback: None, polled: None, pending: false, action: false,
+        Self { playlists: crate::playlists::Editor::default(), view: View::Live, boards: Ok(Vec::new()), worker_boards: Vec::new(), sort: Column::Kills, together: false, snapshot: Snapshot::default(), error: None, feedback: None, polled: None, pending: false, action: false,
             selected: None, select_after_refresh: None, build: String::new(), mode: String::new(), map: String::new(), capacity: 12, time_left: 600 }
     }
 }
@@ -106,6 +120,10 @@ impl Matches {
             self.pending = true;
             self.polled = Some(Instant::now());
             admin.send_proxy(Purpose::Matches, "matches");
+            if self.view == View::Live {
+                admin.send(Purpose::Scoreboards, "scoreboards");
+                admin.send_proxy(Purpose::WorkerScoreboards, "extension-scoreboards");
+            }
         }
     }
 
@@ -151,78 +169,37 @@ impl Matches {
         }
     }
 
-    /// `players` are the game-server sessions in matches, by profile; a running match's controls address one of them.
-    pub fn show(&mut self, ui: &mut egui::Ui, admin: &Admin, players: &[(String, u64)]) {
+    pub fn receive_scoreboards(&mut self, result: Result<Value, String>) { self.boards = result.and_then(scoreboard::parse); }
+
+    /// Servers without extension VPS workers, or older ones, have none.
+    pub fn receive_worker_scoreboards(&mut self, result: Result<Value, String>) {
+        self.worker_boards = result.and_then(scoreboard::parse).unwrap_or_default();
+    }
+
+    /// `sessions` are the game-server sessions in matches, by profile; a running match's controls address one of them.
+    /// `discord` holds the players' Discord IDs by profile.
+    pub fn show(&mut self, ui: &mut egui::Ui, admin: &Admin, sessions: &[(String, u64)], discord: &HashMap<String, String>) -> Option<Pick> {
         ui.horizontal(|ui| {
             ui.heading("Matches");
             ui.add_space(12.0);
             let players: usize = self.snapshot.lobbies.iter().map(|lobby| lobby.players.len()).sum();
-            ui.weak(format!("{} lobbies · {players} players", self.snapshot.lobbies.len()));
+            ui.weak(format!("{players} players waiting"));
         });
-        if !self.snapshot.running.is_empty() {
-            ui.add_space(12.0);
-            let p2p_count = self.snapshot.running.iter().filter(|m| m.host.is_some()).count();
-            let ded_count = self.snapshot.running.len() - p2p_count;
-            ui.horizontal(|ui| {
-                ui.strong("Active matches");
-                ui.colored_label(Color32::from_rgb(130, 195, 255), format!("[Dedicated: {ded_count}]"));
-                ui.colored_label(Color32::from_rgb(240, 190, 90), format!("[P2P: {p2p_count}]"));
-            });
-            egui::ScrollArea::vertical().id_salt("active-matches").max_height(240.0).show(ui, |ui| {
-                for active in &self.snapshot.running {
-                    let catalog = self.snapshot.catalogs.iter().find(|c| c.build == active.build).expect("active match catalog");
-                    let map = &catalog.maps.iter().find(|m| m.key == active.map).expect("active match map").name;
-                    let mode = &catalog.modes.iter().find(|m| m.key == active.mode).expect("active match mode").name;
-                    let present = active.players.iter().filter(|p| !matches!(p.state.as_str(), "left" | "failed")).count();
-                    let badge = if active.host.is_some() { "[P2P]" } else { "[Dedicated]" };
-                    egui::CollapsingHeader::new(format!("{badge} {} · {mode} · {map} · {present}/{} · {}",
-                        catalog.label(), active.capacity, active.state)).id_salt(&active.id).show(ui, |ui| {
-                        ui.columns(2, |columns| {
-                            for (index, column) in columns.iter_mut().enumerate() {
-                                column.strong(if index == 0 { "Alpha" } else { "Bravo" });
-                                for player in active.players.iter().filter(|p| p.team == index) {
-                                    let is_host = active.host.as_deref() == Some(player.profile.as_str());
-                                    let suffix = if is_host { " (Host)" } else { "" };
-                                    column.label(format!("{}{suffix} · {}", player.name, player.state));
-                                }
-                            }
-                        });
-                        let session = players.iter().find(|(profile, _)| active.players.iter().any(|player| &player.profile == profile))
-                            .map(|&(_, session)| session);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(session.is_some(), |ui| {
-                                ui.label("Time left");
-                                crate::app::time_left_field(ui, &mut self.time_left);
-                                if ui.button("Set").on_hover_text("Available once the match is running.").clicked()
-                                    && let Some(session) = session {
-                                    admin.send(Purpose::Action(format!("Set the match's time left to {}", crate::app::minutes_seconds(self.time_left))),
-                                        &format!("timeleft {session} {}", self.time_left));
-                                }
-                                if ui.button("End match").on_hover_text("Ends the match now: results, then everyone returns to the main menu.").clicked()
-                                    && let Some(session) = session {
-                                    admin.send(Purpose::Action("Ended the match".to_owned()), &format!("timeleft {session} 1"));
-                                }
-                            });
-                        });
-                        if ui.add_enabled(!self.action, egui::Button::new("Return players to menu")).clicked() {
-                            self.action = true;
-                            admin.send_proxy(Purpose::MatchAction, &format!("match-stop {}", active.id));
-                        }
-                    });
-                }
-            });
-            ui.separator();
-        }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.edit_playlists, false, "Lobbies");
-            ui.selectable_value(&mut self.edit_playlists, true, "Playlists");
+            ui.selectable_value(&mut self.view, View::Live, format!("Live matches ({})", self.snapshot.running.len()));
+            ui.selectable_value(&mut self.view, View::Lobbies, format!("Lobbies ({})", self.snapshot.lobbies.len()));
+            ui.selectable_value(&mut self.view, View::Playlists, "Playlists");
         });
         ui.add_space(12.0);
         if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED, error); }
-        if self.edit_playlists { self.playlists.show(ui, admin, &self.snapshot.catalogs); return; }
         if let Some((success, text)) = &self.feedback {
             ui.colored_label(if *success { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }, text);
             ui.add_space(8.0);
+        }
+        match self.view {
+            View::Live => return self.live(ui, admin, sessions, discord),
+            View::Playlists => { self.playlists.show(ui, admin, &self.snapshot.catalogs); return None; }
+            View::Lobbies => {}
         }
         let list_width = (ui.available_width() * 0.35).clamp(250.0, 350.0);
         ui.horizontal_top(|ui| {
@@ -279,6 +256,72 @@ impl Matches {
             ui.add_space(8.0);
             ui.vertical(|ui| { egui::ScrollArea::vertical().id_salt("match-details").show(ui, |ui| self.details(ui, admin)); });
         });
+        None
+    }
+
+    fn live(&mut self, ui: &mut egui::Ui, admin: &Admin, sessions: &[(String, u64)], discord: &HashMap<String, String>) -> Option<Pick> {
+        if self.snapshot.running.is_empty() { ui.weak("No match is running."); return None; }
+        if let Err(error) = &self.boards {
+            ui.colored_label(Color32::from_rgb(240, 190, 90), format!("No live scoreboards, the server may need an update ({error})."));
+        }
+        ui.checkbox(&mut self.together, "All players in one list").on_hover_text("Compares the players of every match.");
+        ui.add_space(8.0);
+        let mut pick = None;
+        let boards = || self.boards.iter().flatten().chain(&self.worker_boards);
+        egui::ScrollArea::both().id_salt("live-matches").auto_shrink([false, false]).show(ui, |ui| {
+            if self.together {
+                pick = scoreboard::table(ui, "all-players", boards().flat_map(|board| &board.players).filter(|player| !player.bot), &mut self.sort, discord);
+                return;
+            }
+            for active in &self.snapshot.running {
+                let catalog = self.snapshot.catalogs.iter().find(|c| c.build == active.build).expect("active match catalog");
+                let map = &catalog.maps.iter().find(|m| m.key == active.map).expect("active match map").name;
+                let mode = &catalog.modes.iter().find(|m| m.key == active.mode).expect("active match mode").name;
+                let present = active.players.iter().filter(|p| !matches!(p.state.as_str(), "left" | "failed")).count();
+                let board = boards().find(|board| board.id == active.id);
+                let place = if active.host.is_some() { "[P2P]" } else { active.region.as_deref().unwrap_or("[Dedicated]") };
+                let progress = board.map_or_else(|| active.state.clone(), |board| if board.state == "InGame" {
+                    format!("{} : {}  ·  {} left", board.scores[0], board.scores[1], crate::app::minutes_seconds(board.seconds_left))
+                } else { crate::app::words(&board.state) });
+                egui::CollapsingHeader::new(format!("{mode}  ·  {map}  ·  {progress}  ·  {present}/{} players  ·  {place}  ·  {}", active.capacity, catalog.label()))
+                    .id_salt(&active.id).default_open(self.snapshot.running.len() <= 3).show(ui, |ui| {
+                    match board {
+                        Some(board) => for (team, label) in [("alpha", "Alpha"), ("bravo", "Bravo")] {
+                            ui.strong(label);
+                            let players = board.players.iter().filter(|player| player.team.as_deref() == Some(team));
+                            pick = scoreboard::table(ui, (&active.id, team), players, &mut self.sort, discord).or(pick.take());
+                            ui.add_space(8.0);
+                        },
+                        None => for player in &active.players {
+                            let host = if active.host.as_deref() == Some(player.profile.as_str()) { " (Host)" } else { "" };
+                            ui.label(format!("{}  ·  {}{host}  ·  {}", if player.team == 0 { "Alpha" } else { "Bravo" }, player.name, player.state));
+                        },
+                    }
+                    let session = sessions.iter().find(|(profile, _)| active.players.iter().any(|player| &player.profile == profile))
+                        .map(|&(_, session)| session);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(session.is_some(), |ui| {
+                            ui.label("Time left");
+                            crate::app::time_left_field(ui, &mut self.time_left);
+                            if ui.button("Set").on_hover_text("Available once the match is running.").clicked()
+                                && let Some(session) = session {
+                                admin.send(Purpose::Action(format!("Set the match's time left to {}", crate::app::minutes_seconds(self.time_left))),
+                                    &format!("timeleft {session} {}", self.time_left));
+                            }
+                            if ui.button("End match").on_hover_text("Ends the match now: results, then everyone returns to the main menu.").clicked()
+                                && let Some(session) = session {
+                                admin.send(Purpose::Action("Ended the match".to_owned()), &format!("timeleft {session} 1"));
+                            }
+                        });
+                        if ui.add_enabled(!self.action, egui::Button::new("Return players to menu")).clicked() {
+                            self.action = true;
+                            admin.send_proxy(Purpose::MatchAction, &format!("match-stop {}", active.id));
+                        }
+                    });
+                });
+            }
+        });
+        pick
     }
 
     fn details(&mut self, ui: &mut egui::Ui, admin: &Admin) {

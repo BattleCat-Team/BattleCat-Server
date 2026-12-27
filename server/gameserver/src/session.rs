@@ -135,6 +135,14 @@ fn path_report(conn: usize, before: &quinn::ConnectionStats, now: &quinn::Connec
         "cwnd": path.cwnd, "mtu": path.current_mtu})
 }
 
+/// Whether a player's connection was bad between two readings: heavy loss, or packets queueing far beyond the
+/// normal round trip. On a healthy server this never applies to many players at once.
+fn strained(before: &quinn::ConnectionStats, now: &quinn::ConnectionStats) -> Option<bool> {
+    let sent = now.path.sent_packets.saturating_sub(before.path.sent_packets);
+    let lost = now.path.lost_packets.saturating_sub(before.path.lost_packets);
+    (sent >= 100).then(|| lost * 20 > sent || now.path.rtt.saturating_sub(now.path.min_rtt) > Duration::from_millis(100))
+}
+
 async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, build: &'static Build, server: &Arc<Server>,
     lease: &mut Option<Lease>, menu_recovery: &mut Option<(String, tokio::sync::watch::Sender<bool>)>) -> anyhow::Result<()> {
     let (config, log) = (&server.config, &server.log);
@@ -180,7 +188,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
     let (events, event_queue) = channel::<Input>(QUEUE_CAPACITY);
     let admin_session = admin::Session { build, player: admission.player.clone(), address: connection.remote_address(),
         world: world.kind, instance: 0, since: Instant::now(), connection: connection.clone(), outgoing: outgoing.downgrade(),
-        game: events.downgrade() };
+        game: events.downgrade(), strained: None };
     let player_connection = Connection::new(build, profile.clone(), world.kind != WorldKind::Menu, player.loadouts.clone(),
         log.clone(), conn);
     let member = Member::new(build, world, IdTable::default(), admission, log.clone(), conn, config.practice, player, playlists);
@@ -205,7 +213,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
     let mut progress = Some(progress);
     if world.kind != WorldKind::Menu {
         // Hits are rewound by the connection's round trip.
-        let (connection, log) = (connection.clone(), log.clone());
+        let (connection, log, server) = (connection.clone(), log.clone(), server.clone());
         tasks.spawn(async move {
             let mut samples = tokio::time::interval(LATENCY_SAMPLE_INTERVAL);
             let (mut reported, mut before) = (Instant::now(), connection.stats());
@@ -215,6 +223,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
                 if reported.elapsed() >= NETWORK_REPORT_INTERVAL {
                     let now = connection.stats();
                     log.event("net-path-stats", path_report(conn, &before, &now));
+                    server.sessions.measured(conn, strained(&before, &now));
                     (reported, before) = (Instant::now(), now);
                 }
             }
@@ -777,6 +786,10 @@ mod tests {
         assert_eq!((&report["sentPackets"], &report["lostPackets"], &report["lostBytes"]), (&json!(400), &json!(3), &json!(600)));
         assert_eq!(report["lossPercent"], json!(0.75));
         assert_eq!(path_report(1, &now, &now)["lossPercent"], json!(0.));
+        assert_eq!(strained(&before, &now), Some(false));
+        assert_eq!(strained(&now, &now), None);
+        now.path.lost_packets += 20;
+        assert_eq!(strained(&before, &now), Some(true));
     }
     use crate::wire::message;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

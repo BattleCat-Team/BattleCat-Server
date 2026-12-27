@@ -773,7 +773,7 @@ mod tests {
         ids.add(&[Id::NULL, LOCAL_PLAYER, super::super::match_roster::LITERAL_NAME]);
         ids.add(&HIGHLIGHT_RULES.iter().map(|rule| rule.name.guid).collect::<Vec<_>>());
         let rich = row(Team::Alpha, Stats {
-            kills: 10, deaths: 4, damage: 1200, damage_received: 500, assists: 3, score: 2500,
+            kills: 10, player_kills: 0, deaths: 4, damage: 1200, damage_received: 500, assists: 3, score: 2500,
             headshot_kills: 2, savior_kills: 1, escorting: 42, capturing_time: 61, linear_capturing_time: 55,
             captures: 4, contesting_time: 18, tokens_collected: 12, token_denials: 3, time_as_hvt: 33,
             objective_score: 1400, offensive_kills: 5, defensive_kills: 6, healing_done: 320, survive_duration: 90,

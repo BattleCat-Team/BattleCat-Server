@@ -64,7 +64,7 @@ if (settings.p2p) {
   settings = Object.freeze({ ...settings, gameServer: resolveDedicated });
 }
 state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, extensions: state.extensions, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
-  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: resolveDedicated, groupChannels: state.groupChannels });
+  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: resolveDedicated, matchServer: dedicatedGameServer, groupChannels: state.groupChannels });
 const lobbyTimer = setInterval(() => {
   try { state.matchmaking.prune(); state.allocations.tick(); }
   catch (error) { log("lobby-tick-error", { message: error?.message }); }

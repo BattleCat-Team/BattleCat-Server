@@ -9,15 +9,45 @@ const path = require("node:path");
 const tls = require("node:tls");
 const { createHash, randomBytes, timingSafeEqual } = require("node:crypto");
 const { issueTicket, openTicket } = require("./tickets.cjs");
+const { regionProxyId } = require("./proxy-list.cjs");
+const { recoverMenu } = require("./services/group.cjs");
+const { XpGuard } = require("./p2p/xp-guard.cjs");
+const { ExtensionAlerts, discordPost } = require("./extension-alerts.cjs");
 
 const PROTOCOL = 1;
 const MAX_LINE = 1 << 20;
 const MAX_UNSENT = 8 << 20;
 const HELLO_MS = 10_000;
-const SILENT_MS = 20_000;
+/// A worker reports every second. One that stays silent this long gets no new players and has to prove it is alive.
+const SILENT_MS = 3000;
+const PROBE_MS = 2000;
+/// Failed probes in a row that make a worker lost. The game drops a dead connection after 5 seconds.
+const PROBE_FAILURES = 2;
+/// A worker that still runs its worlds may take this long to reconnect; its players' match leases outlast it.
+const RECONNECT_MS = 40_000;
+/// Pause for new players after a loss, doubled with each further loss within an hour.
+const PAUSE_MS = 60_000, MAX_PAUSE_MS = 1_800_000, LOSS_MEMORY_MS = 3_600_000;
+/// Half of the players with bad connections for this long means the VPS itself is throttled or overloaded.
+const STRAIN_MS = 10_000, STRAIN_PAUSE_MS = 300_000, STRAIN_PLAYERS = 3;
+/// Players join within seconds of being sent to a worker.
+const JOIN_MS = 20_000, MISSED_JOINS = 3;
+const TICK_MS = 1000;
+/// Workers send their scoreboards and sessions for this long after the panel asked for them.
+const WATCHED_MS = 5000;
 const CONSOLE_TIMEOUT_MS = 5000;
 const MAX_CONSOLE_ANSWER = 1 << 20;
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/iu;
+/// The commands a game server needs (gameserver/src/backend.rs and proxy.rs). The consoles also delete, ban and
+/// reward players, which a leaked worker secret must not reach.
+const WORKER_COMMANDS = {
+  backend: new Set(["session", "player", "activate-booster", "use-boosters", "equip", "loadout", "legacy-opt-in",
+    "select-loadout", "select-playlists", "progression", "match-complete", "match-left", "anticheat-report", "grant-xp",
+    "grant-weapon-xp", "grant-character-xp", "prestige-start", "prestige-unlock"]),
+  proxy: new Set(["admit", "matchmaking-token", "menu", "menu-departed", "menu-recover", "menu-party", "booster-queue",
+    "lobby-vote", "match-report", "match-joinable", "playlist-menu"]),
+};
+const EARNINGS = { "match-complete": "result", "grant-xp": "player", "grant-weapon-xp": "weapons", "grant-character-xp": "characters" };
+const PROFILE_FIRST = new Set(["menu", "menu-departed", "menu-recover"]);
 const HOST_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/u;
 
 function sha256(text) {
@@ -58,8 +88,23 @@ function askConsole(address, line) {
   });
 }
 
+/// Whether the worker program still answers: its ping port closes every connection it accepts. A connection alone
+/// proves nothing, because the system accepts it even while the program hangs.
+function probe({ publicAddress, pingPort }) {
+  return new Promise((resolve) => {
+    const socket = net.connect(pingPort, publicAddress);
+    const finish = (alive) => { socket.destroy(); resolve(alive); };
+    const timer = setTimeout(() => finish(false), PROBE_MS);
+    socket.on("close", () => clearTimeout(timer));
+    socket.on("end", () => finish(true));
+    socket.on("error", () => finish(false));
+    socket.resume();
+  });
+}
+
 class ExtensionHub {
-  constructor({ settings, state, run, backend = (line) => askConsole(settings.backendConsole, line), log = () => {}, clock = Date.now }) {
+  constructor({ settings, state, run, backend = (line) => askConsole(settings.backendConsole, line), log = () => {}, clock = Date.now,
+    alive = probe, post = discordPost(settings.extensions?.webhook, log) }) {
     this.settings = settings;
     this.ext = settings.extensions;
     this.state = state;
@@ -67,11 +112,18 @@ class ExtensionHub {
     this.backend = backend;
     this.log = log;
     this.clock = clock;
+    this.alive = alive;
+    this.guard = new XpGuard({ limits: settings.extensions?.xpLimits, clock });
+    this.alerts = new ExtensionAlerts({ post, clock });
     this.workers = new Map();
+    /// Per worker ID, also while it is away: recent losses, the end of its pause and whether it is drained.
+    this.standing = new Map();
+    this.published = null;
     this.links = new Set();
     this.stateFile = path.join(settings.authDirectory, "extensions.json");
     this.server = null;
     this.timer = null;
+    this.watchedAt = -Infinity;
   }
 
   get spilloverMs() {
@@ -98,7 +150,7 @@ class ExtensionHub {
       this.server.once("error", reject);
       this.server.listen(this.ext.port, this.settings.listenAddress, resolve);
     });
-    this.timer = setInterval(() => this.prune(), 2000).unref();
+    this.timer = setInterval(() => this.tick(), TICK_MS).unref();
     this.publishState();
     this.log("extension-hub-listening", { port: this.port, localRegion: this.localRegion });
     return this.port;
@@ -119,11 +171,11 @@ class ExtensionHub {
       this.links.delete(socket);
       for (const unwatch of link.watches.values()) unwatch();
       link.watches.clear();
-      if (link.worker && this.workers.get(link.worker.id)?.socket === socket) {
-        this.log("extension-disconnected", { id: link.worker.id, region: link.worker.region });
-        this.workers.delete(link.worker.id);
-        this.publishState();
-      }
+      const { worker } = link;
+      if (worker?.socket !== socket || this.workers.get(worker.id) !== worker) return;
+      this.log("extension-disconnected", { id: worker.id, region: worker.region });
+      if (worker.quitting) this.lose(worker, "it was stopped");
+      else this.suspect(worker);
     });
     socket.on("data", (chunk) => {
       for (let start = 0; start < chunk.length;) {
@@ -161,14 +213,31 @@ class ExtensionHub {
       return;
     }
     const worker = link.worker;
+    if (worker.socket !== link.socket) return;
     worker.heardAt = this.clock();
+    if (worker.missingAt !== null) {
+      worker.missingAt = null;
+      this.publishState();
+    }
     if (message.t === "ping") {
+      this.measure(worker, message);
       if (Number.isInteger(message.worlds) && message.worlds >= 0) worker.worlds = message.worlds;
       if (Number.isInteger(message.players) && message.players >= 0) worker.players = message.players;
-      this.send(link.socket, { t: "pong", at: message.at });
+      worker.scoreboards = Array.isArray(message.scoreboards) ? message.scoreboards : [];
+      worker.sessions = Array.isArray(message.sessions) ? message.sessions : [];
+      this.send(link.socket, { t: "pong", at: message.at, watched: this.clock() - this.watchedAt < WATCHED_MS });
+      return;
+    }
+    if (message.t === "progress") {
+      if (this.runsOn(worker, message.match) && message.players && typeof message.players === "object")
+        for (const [profile, earned] of Object.entries(message.players)) {
+          const admission = this.admission(worker, profile);
+          if (admission?.stay?.match === message.match && !admission.stay.recorded) admission.stay.earned = earned;
+        }
       return;
     }
     if (message.t === "quit") {
+      worker.quitting = true;
       link.socket.end();
       return;
     }
@@ -185,6 +254,7 @@ class ExtensionHub {
     if (message.t === "watch") {
       const id = message.id;
       const handle = String(message.handle ?? "");
+      if (!worker.admissions.has(handle)) throw Error("This player is not on this server");
       if (link.watches.has(id)) link.watches.get(id)();
       const unwatch = this.state.matchmaking.watch(handle, (lobby) => {
         this.send(link.socket, { t: "event", id, value: lobby });
@@ -200,8 +270,8 @@ class ExtensionHub {
   }
 
   handleHello(link, hello) {
-    const refuse = (reason) => {
-      this.send(link.socket, { t: "refused", reason });
+    const refuse = (reason, wantedVersion) => {
+      this.send(link.socket, { t: "refused", reason, wantedVersion });
       link.socket.end();
     };
     if (hello.protocol !== PROTOCOL) return refuse("Unsupported extension protocol version");
@@ -228,13 +298,18 @@ class ExtensionHub {
     const version = String(hello.version ?? "").trim().slice(0, 64);
     if (this.ext.enforceVersion !== false && this.ext.requiredVersion && version !== this.ext.requiredVersion) {
       this.log("extension-version-rejected", { id, region, version: version || "unknown", required: this.ext.requiredVersion });
-      return refuse(`Version mismatch: worker ${version || "unknown"} does not match required ${this.ext.requiredVersion}`);
+      this.alerts.away(id, `it runs version ${version || "unknown"} instead of ${this.ext.requiredVersion}, so its automatic update did not work`);
+      return refuse(`Version mismatch: worker ${version || "unknown"} does not match required ${this.ext.requiredVersion}`, this.ext.requiredVersion);
     }
+    const run = String(hello.run ?? "");
+    if (!/^[0-9a-f]{32}$/u.test(run)) return refuse("Invalid extension run ID");
     const previous = this.workers.get(id);
-    if (previous && previous.socket !== link.socket) {
-      previous.socket.destroy();
-    }
-    const worker = {
+    const resumed = previous?.run === run;
+    if (previous && !resumed) this.lose(previous, "it restarted");
+    const worker = resumed ? previous : {
+      run,
+      admissions: new Map(),
+      missed: new Set(),
       id,
       region,
       label,
@@ -245,17 +320,28 @@ class ExtensionHub {
       version,
       worlds: 0,
       players: 0,
+      scoreboards: [],
+      sessions: [],
       connectedAt: this.clock(),
       heardAt: this.clock(),
       resume: randomBytes(16).toString("hex"),
-      socket: link.socket,
+      missingAt: null,
+      failures: 0,
+      probing: false,
+      strainedAt: null,
+      quitting: false,
+      socket: null,
     };
+    const replaced = worker.socket;
+    Object.assign(worker, { socket: link.socket, heardAt: this.clock(), missingAt: null, failures: 0 });
+    replaced?.destroy();
     link.worker = worker;
     this.workers.set(id, worker);
+    this.alerts.back(id);
     this.send(link.socket, {
       t: "welcome",
       resume: worker.resume,
-      resumed: Boolean(previous),
+      resumed,
       rules: this.ext.rules,
       stunServers: [],
       paths: [],
@@ -266,25 +352,57 @@ class ExtensionHub {
 
   async handleAsk(worker, to, line) {
     if (typeof line !== "string" || /[\r\n]/u.test(line)) throw Error("Invalid console command");
-    if (to === "backend") {
-      return this.backend(line);
+    if (!Object.hasOwn(WORKER_COMMANDS, to)) throw Error("Unknown service");
+    if (!WORKER_COMMANDS[to].has(line.trim().split(/\s+/u)[0])) throw Error("Extension workers may not use this command");
+    const parts = line.trim().split(/\s+/u);
+    const verb = parts[0];
+    if (to === "backend") return this.askBackend(worker, verb, parts.slice(1), line);
+    if (verb === "admit" && parts.length === 4) {
+      return this.admitLinked(parts[1], parts[2], parts[3], worker);
     }
-    if (to === "proxy") {
-      const parts = line.trim().split(/\s+/u);
-      const verb = parts[0];
-      if (verb === "admit" && parts.length === 4) {
-        return this.admitLinked(parts[1], parts[2], parts[3]);
-      }
-      if (verb === "matchmaking-token" && parts.length === 2) {
-        return this.matchmakingToken(parts[1]);
-      }
-      return this.run(line);
+    const here = verb === "playlist-menu" || (verb === "match-joinable" ? this.runsOn(worker, parts[1])
+      : PROFILE_FIRST.has(verb) ? this.admission(worker, parts[1]) : worker.admissions.has(parts[1]));
+    if (!here) throw Error("This player is not on this server");
+    if (verb === "matchmaking-token" && parts.length === 2) {
+      return this.matchmakingToken(parts[1]);
     }
-    throw Error("Unknown service");
+    return this.run(line);
+  }
+
+  /// The newest stay of a player on a worker. Others may have access to the VPS, so it only acts for players sent there.
+  admission(worker, profile) {
+    return [...worker.admissions.values()].findLast((admission) => admission.profile === profile);
+  }
+
+  runsOn(worker, match) { return this.state.allocations?.running.get(match)?.extensionId === worker.id; }
+
+  /// Runs a backend line for a player on this worker, with the experience limited to what play can earn.
+  askBackend(worker, verb, args, line) {
+    const profile = args[verb === "session" ? 1 : 0];
+    const admission = this.admission(worker, profile);
+    if (!admission) throw Error("This player is not on this server");
+    const kind = EARNINGS[verb];
+    const { stay } = admission;
+    if (stay && verb === "match-left") stay.recorded = true;
+    if (!kind) return this.backend(line);
+    if (!stay) throw Error("This player is not in a match on this server");
+    if (stay.resulted) throw Error("The match is already recorded");
+    const { guard } = this, { account } = stay;
+    // What the match itself saves replaces its last progress report.
+    stay.recorded = true;
+    if (kind === "result") {
+      stay.resulted = true;
+      const result = guard.result(account, profile, JSON.parse(line.slice(line.indexOf("{"))));
+      return this.backend(`${verb} ${profile} ${JSON.stringify(result)}`);
+    }
+    const amount = kind === "player" ? guard.player(account, profile, args[1])
+      : /^[0-9A-F]{32}$/u.test(args[1]) ? guard.item(account, kind, args[1], args[2]) : 0;
+    if (!amount) return {};
+    return this.backend(`${verb} ${profile} ${kind === "player" ? "" : `${args[1]} `}${amount}`);
   }
 
   /// Verifies a player's join ticket for an Official Extension VPS (mirrors `Proxy::admit_linked`).
-  admitLinked(authentication, ticket, build) {
+  admitLinked(authentication, ticket, build, worker) {
     const session = this.state.issuedTokens.get(authentication);
     if (!session || session.expires <= this.clock() || session.claims.appBuildId !== build) {
       throw Error("Invalid game-server session");
@@ -296,6 +414,16 @@ class ExtensionHub {
     }
     const assignment = this.state.matches.get(claims.gameSessionId);
     const match = assignment?.expires > this.clock() ? assignment.match ?? null : null;
+    const id = /^match-(.+)$/u.exec(opened.purpose)?.[1] ?? null;
+    if (id && (match?.id !== id || !this.runsOn(worker, id))) throw Error("This match is not on this server");
+    for (const [game, admission] of worker.admissions) if (admission.expires <= this.clock()) worker.admissions.delete(game);
+    // The results of a match may still be on their way when its player is back in the menu.
+    const stay = id ? { match: id, account: this.guard.account(), earned: null, recorded: false, resulted: false }
+      : worker.admissions.get(claims.gameSessionId)?.stay ?? null;
+    worker.admissions.delete(claims.gameSessionId);
+    worker.admissions.set(claims.gameSessionId, { profile: claims.profileId, expires: session.expires, stay });
+    session.joinedVisit = session.menuReturns ?? 0;
+    worker.missed.clear();
     const matchmakingToken = issueTicket(this.settings.matchKey, "mm", build, authentication);
     return {
       sessionId: claims.sid,
@@ -317,18 +445,144 @@ class ExtensionHub {
     throw Error("Your session has ended");
   }
 
-  prune() {
+  tick() {
     const now = this.clock();
-    let changed = false;
-    for (const [id, worker] of this.workers) {
-      if (now - worker.heardAt > SILENT_MS) {
-        this.log("extension-timed-out", { id, region: worker.region });
-        worker.socket.destroy();
-        this.workers.delete(id);
-        changed = true;
-      }
+    for (const worker of [...this.workers.values()]) {
+      if (worker.missingAt === null && now - worker.heardAt > SILENT_MS) this.suspect(worker);
+      else if (worker.missingAt !== null && now - worker.missingAt > RECONNECT_MS) this.lose(worker, "it did not reconnect");
+      else if (worker.missingAt !== null) this.check(worker);
+      if (this.workers.get(worker.id) === worker && worker.missingAt === null) this.checkJoins(worker);
     }
-    if (changed) this.publishState();
+    this.alerts.tick();
+    this.publishState();
+  }
+
+  /// Without a word from the worker, only its ping port tells a broken link from a dead server.
+  suspect(worker) {
+    if (worker.missingAt === null) {
+      worker.missingAt = this.clock();
+      worker.failures = 0;
+      this.log("extension-missing", { id: worker.id, region: worker.region });
+      this.publishState();
+    }
+    this.check(worker);
+  }
+
+  check(worker) {
+    if (worker.probing) return;
+    worker.probing = true;
+    this.alive(worker).then((alive) => {
+      worker.probing = false;
+      if (this.workers.get(worker.id) !== worker || worker.missingAt === null) return;
+      worker.failures = alive ? 0 : worker.failures + 1;
+      if (worker.failures >= PROBE_FAILURES) this.lose(worker, "it does not answer");
+    });
+  }
+
+  /// Gives up on a worker: its players keep what they earned and return to a menu on another server.
+  lose(worker, reason) {
+    this.workers.delete(worker.id);
+    this.alerts.away(worker.id, reason);
+    worker.socket.destroy();
+    if (!worker.quitting) this.pauseAfterLoss(worker);
+    for (const { profile, stay } of worker.admissions.values()) {
+      if (!stay?.earned || stay.recorded) continue;
+      const { grants } = this.guard.progress(stay.account, profile, stay.earned);
+      (async () => { for (const line of grants) await this.backend(line); })()
+        .catch((error) => this.log("extension-progress-failed", { profile, message: error.message }));
+    }
+    let returned = 0;
+    for (const record of [...this.state.allocations?.running.values() ?? []])
+      if (record.extensionId === worker.id) returned += this.state.allocations.abandon(record.id);
+    for (const session of this.menuSessions(worker)) returned += this.returnToMenu(session);
+    this.log("extension-lost", { id: worker.id, region: worker.region, reason, returned });
+    this.publishState();
+  }
+
+  pauseAfterLoss({ id }) {
+    const now = this.clock(), standing = this.standingOf(id);
+    standing.losses = [...standing.losses.filter((at) => now - at < LOSS_MEMORY_MS), now];
+    this.pause(id, Math.min(PAUSE_MS * 2 ** (standing.losses.length - 1), MAX_PAUSE_MS));
+  }
+
+  pause(id, ms) {
+    const standing = this.standingOf(id);
+    standing.pausedUntil = Math.max(standing.pausedUntil, this.clock() + ms);
+  }
+
+  standingOf(id) {
+    if (!this.standing.has(id)) this.standing.set(id, { losses: [], pausedUntil: 0, drained: false });
+    return this.standing.get(id);
+  }
+
+  drain(name, drained) {
+    const id = name.toLowerCase();
+    if (!this.workers.has(id) && !this.standing.has(id)) throw Error("Unknown extension server");
+    this.standingOf(id).drained = drained;
+    this.log("extension-drain", { id, drained });
+    this.publishState();
+    return { id, drained };
+  }
+
+  /// Why a worker gets no new players, or "ready".
+  status(worker) {
+    const standing = this.standingOf(worker.id);
+    if (worker.missingAt !== null) return "missing";
+    if (standing.drained) return "draining";
+    if (standing.pausedUntil > this.clock()) return "paused";
+    return "ready";
+  }
+
+  accepts(id) {
+    if (id === "local") return true;
+    const worker = this.workers.get(id);
+    return Boolean(worker) && this.status(worker) === "ready";
+  }
+
+  available() { return [...this.workers.values()].filter((worker) => this.status(worker) === "ready"); }
+
+  /// `measured` players sent enough to judge their connection, `strained` of them have a bad one.
+  measure(worker, { measured, strained }) {
+    const now = this.clock();
+    if (!(measured >= STRAIN_PLAYERS && strained * 2 >= measured)) { worker.strainedAt = null; return; }
+    worker.strainedAt ??= now;
+    if (now - worker.strainedAt < STRAIN_MS) return;
+    if (this.status(worker) === "ready") this.log("extension-strained", { id: worker.id, region: worker.region, measured, strained });
+    this.pause(worker.id, STRAIN_PAUSE_MS);
+  }
+
+  /// Players whose menu runs on this worker and who have no match.
+  menuSessions(worker) {
+    const sessions = new Set([...this.state.groupChannels].map((channel) => channel.groupSession));
+    return [...sessions].filter((session) => session?.menuWorker === worker.id && session.expires > this.clock() &&
+      !(this.state.matches.get(session.claims.gameSessionId)?.expires > this.clock()));
+  }
+
+  returnToMenu(session) {
+    try {
+      recoverMenu(session.claims.profileId, { matchKey: this.settings.matchKey, matches: this.state.matches,
+        groupChannels: this.state.groupChannels, gameServer: (other) => this.endpointForPlayer(other, this.settings.gameServer), playerParty: this.state.matchmaking?.playerParty });
+      return 1;
+    } catch (error) {
+      this.log("extension-return-failed", { profile: session.claims.profileId, message: error.message });
+      return 0;
+    }
+  }
+
+  /// A player who was sent to this worker but never arrived plays elsewhere from now on.
+  checkJoins(worker) {
+    const now = this.clock();
+    for (const session of this.menuSessions(worker)) {
+      const visit = session.menuReturns ?? 0;
+      if (!session.menuTokenSeq || session.joinedVisit === visit) continue;
+      if (session.visit?.number !== visit || session.visit.worker !== worker.id) { session.visit = { number: visit, worker: worker.id, at: now }; continue; }
+      if (now - session.visit.at < JOIN_MS) continue;
+      session.unreachable = (session.unreachable ?? new Set()).add(worker.id);
+      worker.missed.add(session.claims.profileId);
+      this.log("extension-join-missed", { id: worker.id, profile: session.claims.profileId });
+      if (worker.missed.size >= MISSED_JOINS) { this.lose(worker, "players cannot join it"); return; }
+      this.returnToMenu(session);
+    }
   }
 
   /// Returns candidate game servers (online workers + local main if dedicated is enabled) serving `build`.
@@ -344,7 +598,7 @@ class ExtensionHub {
         maxWorlds: 256,
       });
     }
-    for (const worker of this.workers.values()) {
+    for (const worker of this.available()) {
       const port = worker.endpoints[build];
       if (!port) continue;
       if (worker.worlds >= worker.maxWorlds) continue;
@@ -352,7 +606,7 @@ class ExtensionHub {
         id: worker.id,
         region: worker.region,
         label: worker.label,
-        endpoint: { address: worker.publicAddress, port, connectionType: 1 },
+        endpoint: { address: worker.publicAddress, port, connectionType: 1, worker: worker.id, proxyId: regionProxyId(worker.region) },
         worlds: worker.worlds,
         maxWorlds: worker.maxWorlds,
       });
@@ -367,7 +621,7 @@ class ExtensionHub {
       if (pref.toLowerCase() === "local" || pref.toLowerCase() === this.localRegion.toLowerCase()) {
         return this.localRegion;
       }
-      for (const worker of this.workers.values()) {
+      for (const worker of this.available()) {
         if (worker.id === pref.toLowerCase() || worker.region.toLowerCase() === pref.toLowerCase()) {
           return worker.region;
         }
@@ -385,7 +639,7 @@ class ExtensionHub {
         }
       };
       if (this.state.hosting?.dedicated !== false) check("local", this.localRegion);
-      for (const worker of this.workers.values()) check(worker.id, worker.region);
+      for (const worker of this.available()) check(worker.id, worker.region);
       if (bestRegion) return bestRegion;
     }
     return this.localRegion;
@@ -410,7 +664,7 @@ class ExtensionHub {
     const fallback = typeof fallbackGameServer === "function" ? fallbackGameServer(session) : fallbackGameServer;
     const build = session?.claims?.appBuildId;
     if (!build) return fallback;
-    const pool = this.candidates(build, fallback);
+    const pool = this.candidates(build, fallback).filter((c) => !session.unreachable?.has(c.id));
     if (!pool.length) return fallback;
     const pref = typeof session?.claims?.region === "string" ? session.claims.region.trim().toLowerCase() : "";
     if (pref && pref !== "auto") {
@@ -437,7 +691,7 @@ class ExtensionHub {
 
   /// Picks the optimal extension VPS for a match lobby by minimizing average + worst-case player ping.
   chooseForLobby(members, build, fallbackEndpoint) {
-    const pool = this.candidates(build, fallbackEndpoint);
+    const pool = this.candidates(build, fallbackEndpoint).filter((c) => this.canReach(members, c.id));
     if (!pool.length) return { id: "local", region: this.localRegion, endpoint: fallbackEndpoint };
     // Honor a shared manual override if every member requested the same specific region/extension.
     const manual = members.map((m) => typeof m.manualRegion === "string" ? m.manualRegion.trim().toLowerCase() : "");
@@ -468,12 +722,16 @@ class ExtensionHub {
     return { id: best.id, region: best.region, endpoint: best.endpoint };
   }
 
+  canReach(members, id) {
+    return !members.some((member) => this.state.issuedTokens.get(member.authentication)?.unreachable?.has(id));
+  }
+
   endpointById(extensionId, build, fallbackEndpoint) {
     if (!extensionId || extensionId === "local") return fallbackEndpoint;
     const worker = this.workers.get(extensionId);
     const port = worker?.endpoints?.[build];
     if (!worker || !port) return fallbackEndpoint;
-    return { address: worker.publicAddress, port, connectionType: 1 };
+    return { address: worker.publicAddress, port, connectionType: 1, proxyId: regionProxyId(worker.region) };
   }
 
   publicRegions() {
@@ -489,7 +747,7 @@ class ExtensionHub {
         local: true,
       });
     }
-    for (const worker of this.workers.values()) {
+    for (const worker of this.available()) {
       regions.push({
         id: worker.id,
         region: worker.region,
@@ -505,20 +763,32 @@ class ExtensionHub {
 
   publishState() {
     if (!this.ext) return;
-    const payload = {
-      localRegion: this.localRegion,
-      localLabel: this.localLabel,
-      regions: this.publicRegions(),
-      updatedAt: this.clock(),
-    };
+    const regions = this.publicRegions(), published = JSON.stringify(regions);
+    if (published === this.published) return;
+    const payload = { localRegion: this.localRegion, localLabel: this.localLabel, regions, updatedAt: this.clock() };
     try {
       fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
       const tmp = `${this.stateFile}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
       fs.renameSync(tmp, this.stateFile);
+      this.published = published;
     } catch (error) {
       this.log("extension-state-write-failed", { message: error.message });
     }
+  }
+
+  /// The live scoreboards of the matches on workers; the first answer after a while is empty.
+  scoreboards() {
+    this.watchedAt = this.clock();
+    return [...this.workers.values()].flatMap((worker) => worker.scoreboards.filter((board) => this.runsOn(worker, board?.match)));
+  }
+
+  /// Who is on which worker and in what world; the first answer after a while is empty.
+  sessions() {
+    this.watchedAt = this.clock();
+    return [...this.workers.values()].flatMap((worker) => worker.sessions
+      .filter((session) => this.admission(worker, session?.player?.profile))
+      .map((session) => ({ profile: session.player.profile, world: String(session.world), server: worker.label })));
   }
 
   snapshot() {
@@ -541,6 +811,7 @@ class ExtensionHub {
         maxWorlds: w.maxWorlds,
         players: w.players,
         version: w.version,
+        status: this.status(w),
         connectedAt: w.connectedAt,
         heardAt: w.heardAt,
       })),

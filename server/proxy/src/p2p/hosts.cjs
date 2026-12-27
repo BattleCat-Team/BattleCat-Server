@@ -289,16 +289,7 @@ class Hosts {
     for (const [profile, earned] of hosted.progress) {
       if (hosted.finished.has(profile)) continue;
       hosted.finished.add(profile);
-      const account = this.account(hosted, profile);
-      const grants = [];
-      const xp = this.guard.player(account, profile, earned.xp);
-      if (xp) grants.push(`grant-xp ${profile} ${xp}`);
-      for (const [kind, verb] of [["weapons", "grant-weapon-xp"], ["characters", "grant-character-xp"]])
-        for (const [id, value] of Object.entries(earned[kind] ?? {}).slice(0, 64)) {
-          if (!/^[0-9A-F]{32}$/u.test(id)) continue;
-          const allowed = this.guard.item(account, kind, id, value);
-          if (allowed) grants.push(`${verb} ${profile} ${id} ${allowed}`);
-        }
+      const { xp, grants } = this.guard.progress(this.account(hosted, profile), profile, earned);
       this.log("peer-progress-saved", { match: hosted.id, profile, xp, grants: grants.length });
       (async () => { for (const line of grants) await this.grant(line); })()
         .catch(error => this.log("peer-progress-failed", { match: hosted.id, profile, message: error.message }));

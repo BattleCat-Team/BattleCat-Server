@@ -1,0 +1,8 @@
+[Unit]
+Description=Move the BattleCat extension server to the version Main asks for
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/battlecat/update.sh

@@ -50,6 +50,9 @@
     <None Include="src\auth\tickets.cjs">
       <Filter>src\auth</Filter>
     </None>
+    <None Include="src\auth\usernames.js">
+      <Filter>src\auth</Filter>
+    </None>
     <None Include="src\avatars.js">
       <Filter>src</Filter>
     </None>
@@ -194,7 +197,13 @@
     <None Include="test\store.test.js">
       <Filter>test</Filter>
     </None>
+    <None Include="test\usernames.test.js">
+      <Filter>test</Filter>
+    </None>
     <None Include="test\websocket.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\xp-events.test.js">
       <Filter>test</Filter>
     </None>
   </ItemGroup>

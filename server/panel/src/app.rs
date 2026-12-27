@@ -97,6 +97,14 @@ struct Session {
     connected: u64,
 }
 
+/// A player on an extension VPS worker.
+#[derive(serde::Deserialize)]
+struct WorkerSession {
+    profile: String,
+    world: String,
+    server: String,
+}
+
 struct Record {
     time: String,
     event: String,
@@ -196,6 +204,8 @@ pub struct App {
     /// Proxy ExtensionHub snapshot for regional VPS workers.
     extensions: Option<Result<Value, String>>,
     extensions_polled: Option<Instant>,
+    /// The players on extension VPS workers.
+    worker_sessions: Vec<WorkerSession>,
     /// "reset" or "delete" of the shown player, awaiting confirmation.
     confirm_player: Option<&'static str>,
     /// Categories waiting for the host to confirm unlocking them for every player.
@@ -276,6 +286,7 @@ impl App {
             session_grouped: true,
             extensions: None,
             extensions_polled: None,
+            worker_sessions: Vec::new(),
             confirm_player: None,
             confirm_everyone: Vec::new(),
             settings: Err(String::new()),
@@ -479,7 +490,7 @@ impl App {
             self.admin.send_proxy(Purpose::Extensions, "extensions");
         }
         if self.page == Page::Rewards { self.rewards.poll(&self.admin); }
-        if self.page == Page::Players && self.players_polled.is_none_or(|polled| polled.elapsed() >= POLL) {
+        if matches!(self.page, Page::Players | Page::Matches) && self.players_polled.is_none_or(|polled| polled.elapsed() >= POLL) {
             self.players_polled = Some(Instant::now());
             self.admin.send_backend(Purpose::Players, "players");
             if let Some(id) = &self.player {
@@ -492,6 +503,7 @@ impl App {
         self.polled = Some(Instant::now());
         self.admin.send(Purpose::Status, "status");
         self.admin.send(Purpose::Sessions, "sessions");
+        self.admin.send_proxy(Purpose::WorkerSessions, "extension-sessions");
         self.polls = 2;
         if let Some(id) = self.selected {
             self.admin.send(Purpose::State(id), &format!("state {id}"));
@@ -511,6 +523,8 @@ impl App {
         for answer in answers {
             match answer.purpose {
                 Purpose::Matches => self.matches.receive(answer.result, false),
+                Purpose::Scoreboards => self.matches.receive_scoreboards(answer.result),
+                Purpose::WorkerScoreboards => self.matches.receive_worker_scoreboards(answer.result),
                 Purpose::MatchAction => self.matches.receive(answer.result, true),
                 Purpose::PlaylistAction => {
                     if self.matches.playlists.saved(answer.result) { self.admin.send(Purpose::PlaylistSync, "playlist-sync"); }
@@ -646,6 +660,10 @@ impl App {
                 },
                 Purpose::Extensions => {
                     self.extensions = Some(answer.result);
+                }
+                // Older servers do not know the command.
+                Purpose::WorkerSessions => {
+                    self.worker_sessions = answer.result.ok().and_then(|list| serde_json::from_value(list).ok()).unwrap_or_default();
                 }
             }
         }
@@ -815,7 +833,7 @@ impl App {
         card(ui, |ui| {
             egui::Grid::new("overview").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
                 ui.label("Players online");
-                ui.label(RichText::new(self.sessions.len().to_string()).strong());
+                ui.label(RichText::new((self.sessions.len() + self.worker_sessions.len()).to_string()).strong());
                 ui.end_row();
                 ui.label("Running for");
                 ui.label(self.status.as_ref().map_or("-".into(), |status| duration(status["uptimeSeconds"].as_u64().unwrap_or(0))));
@@ -1660,6 +1678,13 @@ impl App {
         });
     }
 
+    fn show_player(&mut self, profile: String) {
+        self.player = Some(profile);
+        self.summary.clear();
+        self.players_polled = None;
+        self.confirm_player = None;
+    }
+
     fn players_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Players");
         ui.label(RichText::new("Search accounts, manage teams, bans, and owned store items.").weak());
@@ -1679,12 +1704,12 @@ impl App {
             return;
         }
 
-        // Map profileId -> active world label for instant online status badges and sorting.
+        // The world each online player is in; a match or Practice counts before the menu.
         let mut online_world: HashMap<String, String> = HashMap::new();
-        for s in &self.sessions {
-            let entry = online_world.entry(s.profile.clone()).or_insert_with(|| s.world.clone());
-            if entry == "menu" && s.world != "menu" {
-                *entry = s.world.clone();
+        for (profile, world) in self.sessions.iter().map(|s| (&s.profile, &s.world)).chain(self.worker_sessions.iter().map(|s| (&s.profile, &s.world))) {
+            let entry = online_world.entry(profile.clone()).or_insert_with(|| world.clone());
+            if entry == "menu" {
+                entry.clone_from(world);
             }
         }
         let total_players = players.len();
@@ -1694,7 +1719,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.player_search)
                 .desired_width(240.0)
-                .hint_text("Search username or profile ID..."));
+                .hint_text("Search name, Discord ID or profile ID..."));
             if !self.player_search.is_empty() && ui.button("×").on_hover_text("Clear search").clicked() {
                 self.player_search.clear();
             }
@@ -1717,9 +1742,7 @@ impl App {
                 PlayerFilter::Banned => banned,
             };
             if !filter_ok { return None; }
-            if !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) {
-                return None;
-            }
+            if !found_by(p, &query) { return None; }
             Some((id, name, banned, world))
         }).collect();
         // Sort online players first, then alphabetically by name.
@@ -1759,10 +1782,7 @@ impl App {
                                 egui::Button::selectable(selected, RichText::new(label).size(13.0))).clicked()
                         }).inner;
                         if clicked {
-                            self.player = Some((*id).to_owned());
-                            self.summary.clear();
-                            self.players_polled = None;
-                            self.confirm_player = None;
+                            self.show_player((*id).to_owned());
                         }
                     }
                 });
@@ -1777,10 +1797,13 @@ impl App {
             let name = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
                 .and_then(|player| player["name"].as_str()).unwrap_or(&id).to_owned();
             let banned = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["banned"].as_bool() == Some(true));
+            let discord = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
+                .and_then(|player| player["discordId"].as_str()).map(str::to_owned);
             let attachments_unlocked = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["attachmentsUnlocked"].as_bool() == Some(true));
             let active: Vec<u64> = self.sessions.iter().filter(|session| session.profile == id).map(|session| session.id).collect();
             let current_world = online_world.get(id.as_str()).map(String::as_str);
-            egui::ScrollArea::vertical().id_salt("player_details").auto_shrink([false, false]).show(ui, |ui| {
+            // The row would also line up what is inside the scroll area.
+            ui.vertical(|ui| egui::ScrollArea::vertical().id_salt("player_details").auto_shrink([false, false]).show(ui, |ui| {
                 for session in self.sessions.iter().filter(|session| session.profile == id && session.world != "menu") {
                     card(ui, |ui| {
                         ui.label(RichText::new(format!("{} — {}", world_name(&session.world), self.season(&session.build))).strong());
@@ -1792,7 +1815,9 @@ impl App {
                         dot(ui, if banned { RED } else if current_world.is_some() { GREEN } else { Color32::GRAY });
                         ui.label(RichText::new(&name).size(17.0).strong());
                         if let Some(w) = current_world {
-                            ui.colored_label(GREEN, format!("Online ({})", world_name(w)));
+                            let server = self.worker_sessions.iter().find(|session| session.profile == id)
+                                .map_or(String::new(), |session| format!(", {}", session.server));
+                            ui.colored_label(GREEN, format!("Online ({}{server})", world_name(w)));
                         } else {
                             ui.label(RichText::new("Offline").weak());
                         }
@@ -1806,6 +1831,14 @@ impl App {
                             ui.ctx().copy_text(id.clone());
                         }
                     });
+                    if let Some(discord) = &discord {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("Discord {discord}")).small().weak().monospace());
+                            if ui.small_button("Copy Discord ID").clicked() {
+                                ui.ctx().copy_text(discord.clone());
+                            }
+                        });
+                    }
                     ui.add_space(4.0);
                     ui.label(RichText::new("Checked categories are in this player's inventory. Changes apply at the next join.").weak());
                     ui.horizontal(|ui| {
@@ -1849,7 +1882,7 @@ impl App {
                             });
                         }
                         Some("ban") => {
-                            ui.label(format!("Ban {name}? They are disconnected and cannot sign in until unbanned."));
+                            ui.label(format!("Ban {name}? They are disconnected, on an extension VPS within 30 seconds, and cannot sign in until unbanned."));
                             ui.horizontal(|ui| {
                                 if ui.button(RichText::new("Ban").color(RED)).clicked() {
                                     commands.push((format!("ban {id}"), format!("Banned {name}")));
@@ -1903,7 +1936,7 @@ impl App {
                         }
                     });
                 });
-            });
+            }));
         });
         if deleted {
             self.player = None;
@@ -2273,11 +2306,19 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::left("navigation").resizable(false).exact_size(190.0).show(ui, |ui| self.navigation(ui));
         egui::CentralPanel::default_margins().show(ui, |ui| match self.page {
-            Page::Overview => self.overview(ui),
+            Page::Overview => { egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.overview(ui)); }
             Page::Matches => {
                 let players: Vec<(String, u64)> = self.sessions.iter().filter(|session| session.world == "match")
                     .map(|session| (session.profile.clone(), session.id)).collect();
-                self.matches.show(ui, &self.admin, &players)
+                let discord = self.players.iter().flatten()
+                    .filter_map(|player| Some((player["id"].as_str()?.to_owned(), player["discordId"].as_str()?.to_owned()))).collect();
+                if let Some(pick) = self.matches.show(ui, &self.admin, &players, &discord) {
+                    self.show_player(pick.profile);
+                    self.confirm_player = pick.ban.then_some("ban");
+                    self.player_search.clear();
+                    self.player_filter = PlayerFilter::All;
+                    self.page = Page::Players;
+                }
             }
             Page::Workers => self.workers_page(ui),
             Page::Sessions => self.sessions_page(ui),
@@ -2619,6 +2660,11 @@ fn advanced_settings(ui: &mut egui::Ui, form: &mut Form) {
     });
 }
 
+/// Whether a lowercase search finds a player by name, Discord ID or profile ID.
+fn found_by(player: &Value, query: &str) -> bool {
+    ["name", "discordId", "id"].iter().any(|key| player[key].as_str().is_some_and(|text| text.to_lowercase().contains(query)))
+}
+
 fn matches_by_instance_default_open(filtered_count: usize) -> bool {
     filtered_count <= 24
 }
@@ -2698,7 +2744,7 @@ fn dot(ui: &mut egui::Ui, color: Color32) {
 }
 
 /// "WeaponSkins" -> "Weapon skins".
-fn words(name: &str) -> String {
+pub(crate) fn words(name: &str) -> String {
     let mut text = String::new();
     for (index, letter) in name.chars().enumerate() {
         if index > 0 && letter.is_uppercase() {
@@ -2769,4 +2815,15 @@ fn clock() -> String {
         (tm.hour as u16, tm.min as u16, tm.sec as u16)
     };
     format!("{:02}:{:02}:{:02}", hour, minute, second)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn players_are_found_by_name_discord_id_and_profile_id() {
+        let player = serde_json::json!({"id": "1f9d2ccc", "name": "Cyber", "discordId": "1078532135490699300"});
+        for query in ["", "cyb", "1078532135490699300", "1f9d"] { assert!(super::found_by(&player, query), "{query}"); }
+        assert!(!super::found_by(&player, "alpha"));
+        assert!(!super::found_by(&serde_json::json!({"id": "1f9d2ccc", "name": "Cyber", "discordId": null}), "1078"));
+    }
 }

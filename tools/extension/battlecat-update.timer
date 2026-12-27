@@ -1,0 +1,9 @@
+[Unit]
+Description=Check every minute whether Main asks for another BattleCat version
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target

@@ -506,7 +506,8 @@ export function openAccountStore(directory) {
         .run(id, profileId).changes !== 0,
       setAttachmentsUnlocked: (accountId, unlocked) =>
         db.prepare("UPDATE accounts SET attachments_unlocked = ? WHERE id = ?").run(unlocked ? 1 : 0, accountId).changes !== 0,
-      listAccounts: () => db.prepare("SELECT id, username, kind, banned, central_banned, attachments_unlocked FROM accounts ORDER BY username_key").all(),
+      listAccounts: () => db.prepare(`SELECT a.id, a.username, a.kind, a.banned, a.central_banned, a.attachments_unlocked, l.discord_id
+        FROM accounts a LEFT JOIN discord_links l ON l.account_id = a.id ORDER BY a.username_key`).all(),
       inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
       boosters(profileId) {
         const remaining = [0, 0];

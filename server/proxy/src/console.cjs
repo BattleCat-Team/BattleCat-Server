@@ -9,6 +9,9 @@ const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
 const HELP = [
   "help",
   "extensions: lists connected official extension VPS workers and their live load",
+  "extension-sessions: the players on extension VPS workers and their worlds",
+  "extension-scoreboards: the live scoreboard of every match on extension VPS workers",
+  "extension-drain <id> <on|off>: sends no new players or matches to an extension VPS, before maintenance or its end",
   "debug-match <build> <mode> <map> <profile,...>: authenticated direct debug match",
   "matches: lists match catalogs and waiting lobbies",
   "playlist-menu <appBuildId>: returns enabled native menu definitions",
@@ -49,6 +52,12 @@ function createCommands({ state, settings, log }) {
     if (verb === "help" && !args.length) return HELP;
     if (verb === "extensions" && !args.length) {
       return state.extensions ? state.extensions.snapshot() : { enabled: false, workers: [] };
+    }
+    if (verb === "extension-sessions" && !args.length) return state.extensions?.sessions() ?? [];
+    if (verb === "extension-scoreboards" && !args.length) return state.extensions?.scoreboards() ?? [];
+    if (verb === "extension-drain" && args.length === 2 && ["on", "off"].includes(args[1])) {
+      if (!state.extensions) throw Error("Extension servers are not enabled");
+      return state.extensions.drain(args[0], args[1] === "on");
     }
     if (verb === "hosting-modes" && (args.length === 0 || args.length === 2)) {
       if (!state.hosting) throw Error("Hosting mode control not available");

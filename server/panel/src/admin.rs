@@ -29,6 +29,8 @@ pub enum Purpose {
     Summary(String),
     Inventory(String),
     Matches,
+    Scoreboards,
+    WorkerScoreboards,
     MatchAction,
     PlaylistAction,
     PlaylistSync,
@@ -42,6 +44,7 @@ pub enum Purpose {
     RemoteUnlocks,
     RemoteMatchmaking,
     Extensions,
+    WorkerSessions,
 }
 
 pub struct Answer {

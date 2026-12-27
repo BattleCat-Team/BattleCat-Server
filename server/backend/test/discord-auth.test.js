@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { createAuthService } from "../src/auth/service.js";
 import { sanitizeDisplayName } from "../src/auth/discord.js";
 import { createBackendServer, listen, close } from "../src/server.js";
+import { createInventory } from "../src/inventory.js";
 
 const require = createRequire(import.meta.url);
 const { loadServerConfig } = require("../../config.cjs");
@@ -153,6 +154,7 @@ test("discord OAuth flow verifies guild role, issues sessions and game tickets, 
   assert.equal(signedIn.status, 200);
   assert.equal(signedIn.body.mode, "discord");
   assert.equal(signedIn.body.user.username, "CyberPlayer");
+  assert.equal(createInventory(auth, { unlocks: [] }).players()[0].discordId, "555666777888999000");
   assert.equal(currentFetch.calls.length, 3);
   assert.match(currentFetch.calls[0].body, /code_verifier=/);
 

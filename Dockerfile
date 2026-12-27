@@ -5,6 +5,17 @@ WORKDIR /src
 COPY server/gameserver ./server/gameserver
 RUN cargo build --release --manifest-path server/gameserver/Cargo.toml
 
+# An extension VPS (docker-compose.extension.yml): only the game server and its data. Keep this image private.
+FROM debian:bookworm-slim AS worker
+COPY data/collision /app/data/collision
+COPY data/navigation /app/data/navigation
+COPY data/content /app/data/content
+COPY data/builds /app/data/builds
+COPY --from=gameserver-builder /src/server/gameserver/target/release/battlecat-gameserver /app/battlecat-gameserver
+ARG BATTLECAT_VERSION=
+ENV XD_DATA_DIR=/app/data XD_LOG_DIR=/app/logs BATTLECAT_VERSION=$BATTLECAT_VERSION
+ENTRYPOINT ["/app/battlecat-gameserver", "worker"]
+
 FROM node:24-bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates openssl python3 curl \
@@ -24,7 +35,9 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh /app/server/bin/battlecat-gameserver \
     && mkdir -p /app/server/certs /app/server/logs /app/server/backend/data
 
-ENV XD_LISTEN_ADDRESS=0.0.0.0 \
+ARG BATTLECAT_VERSION=
+ENV BATTLECAT_VERSION=$BATTLECAT_VERSION \
+    XD_LISTEN_ADDRESS=0.0.0.0 \
     XD_DATA_DIR=/app/data \
     NODE_ENV=production
 

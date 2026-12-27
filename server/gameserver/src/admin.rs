@@ -28,6 +28,7 @@ const MAX_LINE: u64 = 1 << 20;
 const HELP: &[&str] = &[
     "playlist-sync: refresh the playlists of every connected menu session",
     "help | status | sessions",
+    "scoreboards: the live scoreboard of every match",
     "watch: streams every event-log record as NDJSON until the connection closes",
     "state <session>: world and player state",
     "team <session|all> <alpha|bravo|none>: assign a team and synchronize the world",
@@ -70,6 +71,8 @@ pub struct Session {
     /// Server event frames for runtime stream 2.
     pub outgoing: WeakSender<Outgoing>,
     pub game: WeakSender<Input>,
+    /// Whether the connection was bad in its last measurement; none while there is too little to judge.
+    pub strained: Option<bool>,
 }
 
 impl Session {
@@ -102,7 +105,18 @@ impl Sessions {
 
     pub fn len(&self) -> usize { self.0.lock().expect("admin sessions").len() }
 
-    fn list(&self) -> Value {
+    pub fn measured(&self, conn: usize, strained: Option<bool>) {
+        if let Some(session) = self.0.lock().expect("admin sessions").get_mut(&conn) { session.strained = strained; }
+    }
+
+    /// How many players' connections were measured and how many of those are bad.
+    pub fn strain(&self) -> (usize, usize) {
+        let sessions = self.0.lock().expect("admin sessions");
+        let measured = sessions.values().filter_map(|session| session.strained);
+        measured.fold((0, 0), |(count, bad), strained| (count + 1, bad + usize::from(strained)))
+    }
+
+    pub fn list(&self) -> Value {
         let sessions = self.0.lock().expect("admin sessions");
         let mut ids: Vec<_> = sessions.keys().copied().collect();
         ids.sort_unstable();
@@ -219,6 +233,7 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
         ("help", []) => return Ok(json!(HELP)),
         ("status", []) => return Ok(status(server)),
         ("sessions", []) => return Ok(server.sessions.list()),
+        ("scoreboards", []) => return Ok(server.instances.scoreboards()),
         ("playlist-sync", []) => {
             let sessions: Vec<_> = server.sessions.0.lock().expect("admin sessions").iter()
                 .filter(|(_, s)| s.world == WorldKind::Menu).map(|(id, s)| (*id, s.clone())).collect();

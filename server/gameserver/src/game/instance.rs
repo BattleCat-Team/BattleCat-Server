@@ -45,6 +45,8 @@ mod highwaymen;
 mod wolves;
 #[path = "instance_combat_fields.rs"]
 mod combat_fields;
+#[path = "instance_scoreboard.rs"]
+mod scoreboard;
 #[path = "instance_sim.rs"]
 pub mod sim;
 
@@ -173,6 +175,7 @@ struct Status {
     /// Share of one core the instance used in the last window.
     load: f64,
     slowest_tick: Duration,
+    scoreboard: Option<Value>,
 }
 
 impl Instances {
@@ -280,7 +283,8 @@ impl Instances {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let status = Arc::new(Mutex::new(Status { world, build: &member.build.name, members: vec![member.conn()],
             joining: Vec::new(), match_id: member.match_plan().map(|p| p.id),
-            profiles: HashMap::from([(member.conn(), member.admission.player.profile.clone())]), load: 0.0, slowest_tick: Duration::ZERO }));
+            profiles: HashMap::from([(member.conn(), member.admission.player.profile.clone())]), load: 0.0, slowest_tick: Duration::ZERO,
+            scoreboard: None }));
         let (inputs, queue) = channel(QUEUE_CAPACITY);
         running.insert(id, Running { status: status.clone(), inputs: inputs.clone() });
         let mut instance = Instance::new(id, member.match_plan(), vec![Seat { member, outgoing, slot: 0 }], Duration::from_secs(1) / self.tick_rate,
@@ -685,7 +689,9 @@ impl Instance {
                 if self.instances.netcode_debug {
                     self.log_netcode_window();
                 }
+                let scoreboard = self.scoreboard();
                 let mut status = self.status.lock().expect("instance status");
+                status.scoreboard = scoreboard;
                 status.load = busy.as_secs_f64() / window.elapsed().as_secs_f64();
                 status.slowest_tick = slowest;
                 (window, busy, slowest) = (Instant::now(), Duration::ZERO, Duration::ZERO);
@@ -5878,13 +5884,28 @@ mod tests {
     /// A world of these seats; `match_flow` runs its match.
     fn instance(world: WorldKind, match_flow: Option<super::super::match_world::Flow>, members: Vec<Seat>, log: &EventLog) -> Instance {
         let status = Status { world, build: "test", members: members.iter().map(|seat| seat.member.conn()).collect(), joining: Vec::new(),
-            match_id: members[0].member.match_plan().map(|plan| plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO };
+            match_id: members[0].member.match_plan().map(|plan| plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO, scoreboard: None };
         let instances = Arc::new(Instances::new(4, 30, HitChecks::Block));
         Instance { match_flow, ..Instance::new(1, None, members, Duration::from_millis(33), Arc::new(Mutex::new(status)), log.clone(), instances) }
     }
 
     fn log(name: &str) -> EventLog {
         EventLog::open(&std::env::temp_dir().join(format!("battlecat-instance-test-{name}-{}", std::process::id()))).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_match_shows_its_players_and_score_on_the_live_scoreboard() {
+        let log = log("scoreboard");
+        let plan = super::super::match_world::test_plan(crate::build::season3(), 7, 1, 0, 2);
+        let (outgoing, _queue) = channel(8);
+        let flow = super::super::match_world::Flow::new(plan, crate::game::time::now());
+        let mut instance = instance(WorldKind::Match, Some(flow), vec![Seat { member: match_member(1, plan, &log), outgoing, slot: 0 }], &log);
+        instance.members[0].member.stats.kills = 3;
+        let board = instance.scoreboard().unwrap();
+        assert_eq!((&board["match"], &board["map"], &board["mode"]), (&json!(plan.instance()), &json!("arena"), &json!("tdm")));
+        assert_eq!(board["scores"], json!([0, 0]));
+        let player = &board["players"][0];
+        assert_eq!((&player["team"], &player["kills"], &player["playerKills"], &player["bot"]), (&json!("bravo"), &json!(3), &json!(0), &json!(false)));
     }
 
     #[tokio::test]
@@ -6154,6 +6175,8 @@ mod tests {
             assert_eq!((r.int().unwrap(), r.int().unwrap()), (0, 1), "all recipients get the actual killer and victim teams");
         }
         assert_eq!(instance.members[0].member.stats.kills, 1);
+        assert_eq!(instance.members[0].member.stats.player_kills, 1);
+        assert_eq!(instance.scoreboard(), None, "this world runs no match");
         assert_eq!(instance.members[1].member.stats.assists, 1);
         assert_eq!(instance.members[2].member.stats.assists, 1);
         assert_eq!(instance.members[0].member.stats.savior_kills, 1);

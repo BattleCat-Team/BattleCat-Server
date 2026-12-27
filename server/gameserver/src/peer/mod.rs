@@ -26,7 +26,7 @@ use crate::backend::Backend;
 use crate::config::Config;
 use crate::eventlog::EventLog;
 use crate::proxy::Proxy;
-pub use link::Link;
+pub use link::{Link, WorkerStats};
 use network::{Event, Network};
 
 /// Players in a match hosted here move on to their menus before the world goes away.

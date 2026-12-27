@@ -46,6 +46,20 @@ class XpGuard {
     return allowed;
   }
 
+  /// The backend lines that grant a last progress report.
+  progress(account, profile, earned) {
+    const grants = [];
+    const xp = this.player(account, profile, earned.xp);
+    if (xp) grants.push(`grant-xp ${profile} ${xp}`);
+    for (const [kind, verb] of [["weapons", "grant-weapon-xp"], ["characters", "grant-character-xp"]])
+      for (const [id, value] of Object.entries(earned[kind] ?? {}).slice(0, 64)) {
+        if (!/^[0-9A-F]{32}$/u.test(id)) continue;
+        const allowed = this.item(account, kind, id, value);
+        if (allowed) grants.push(`${verb} ${profile} ${id} ${allowed}`);
+      }
+    return { xp, grants };
+  }
+
   /// A match result with its experience, combat stats, and play time limited.
   result(account, profile, payload) {
     const limited = structuredClone(payload);
