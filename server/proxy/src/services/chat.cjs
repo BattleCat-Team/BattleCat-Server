@@ -37,10 +37,11 @@ function message(name, session, text, display, extra, data) {
 }
 
 class Chat {
-  constructor({ issuedTokens, matches, clock = Date.now }) {
+  constructor({ issuedTokens, matches, clock = Date.now, logChat }) {
     this.issuedTokens = issuedTokens;
     this.matches = matches;
     this.clock = clock;
+    this.logChat = logChat;
     this.rooms = new Map();
   }
 
@@ -85,7 +86,7 @@ class Chat {
       // A world change can race a native subscription. Reject it on the shared connection.
       if (!this.permits(session, name)) {
         this.leave(channel, name);
-        return { event: "chat-subscription-denied", fields: {} };
+        return { event: "chat-subscription-denied", fields: { profile: session.claims.profileId, room: name } };
       }
       channel.chatRooms ??= new Set();
       if (channel.chatRooms.size >= 3 && !channel.chatRooms.has(name)) throw Error("Chat subscription limit");
@@ -119,7 +120,7 @@ class Chat {
     if (!text.length || [text, display, extra].some(value => value.includes("\0"))) throw Error("Invalid chat message");
     if (!channel.chatRooms?.has(name) || !this.permits(session, name)) {
       this.leave(channel, name);
-      return { event: "chat-publication-denied", fields: {} };
+      return { event: "chat-publication-denied", fields: { profile: session.claims.profileId, room: name } };
     }
     const now = this.clock();
     if (now < (channel.chatNextMessage ?? 0)) return { event: "chat-rate-limited", fields: {} };
@@ -134,6 +135,7 @@ class Chat {
       peer.push(response);
       recipients++;
     }
+    this.logChat?.({ room: name, profile: session.claims.profileId, player: display, recipients, text });
     return { event: "chat-published", fields: { profile: session.claims.profileId, room: name, recipients, bytes: Buffer.byteLength(text) } };
   }
 }

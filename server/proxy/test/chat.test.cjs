@@ -14,8 +14,8 @@ const publish = (name, text, extra = "") => Buffer.concat([string(name), string(
 
 function setup() {
   let now = 1000;
-  const issuedTokens = new Map(), matches = new Map();
-  const chat = new Chat({ issuedTokens, matches, clock: () => now });
+  const issuedTokens = new Map(), matches = new Map(), chatLogs = [];
+  const chat = new Chat({ issuedTokens, matches, clock: () => now, logChat: entry => chatLogs.push(entry) });
   function player(id, team, matchId = match) {
     const token = "login-" + id;
     const claims = { userId: `00000000-0000-4000-8000-${id.padStart(12, "0")}`,
@@ -25,7 +25,7 @@ function setup() {
     matches.set(id, { expires: 100000, profile: claims.profileId, match: { id: matchId, team } });
     return { token, session, messages: [], push(message) { this.messages.push(message); } };
   }
-  return { chat, player, issuedTokens, matches, advance(ms) { now += ms; } };
+  return { chat, player, issuedTokens, matches, chatLogs, advance(ms) { now += ms; } };
 }
 
 test("native chat publication reaches only subscribed teammates with the verified sender", () => {
@@ -77,6 +77,20 @@ test("channel close, match departure, team changes and revoked sessions end publ
     assert.equal(chat.handle(2, publish(room("pvpA"), "rejected"), a).event, "chat-publication-denied");
     assert.equal(b.messages.length, 0);
   }
+});
+
+test("delivered chat is logged with its text while denied and rate-limited sends are not", () => {
+  const { chat, player, chatLogs, advance } = setup();
+  const a = player("1", 0), b = player("2", 0);
+  for (const peer of [a, b]) chat.handle(0, join(room("qcA"), peer.token), peer);
+  chat.handle(2, publish(room("qcA"), "hello team"), a);
+  chat.handle(2, publish(room("qcA"), "too fast"), a); // rate-limited
+  chat.handle(2, publish(room("pvpB"), "unjoined"), a); // publication-denied
+  assert.deepEqual(chatLogs, [{ room: room("qcA"), profile: a.session.claims.profileId, player: "hello team", recipients: 2, text: "hello team" }]);
+  advance(250);
+  chat.handle(2, publish(room("qcA"), "again"), a);
+  assert.equal(chatLogs.length, 2);
+  assert.equal(chatLogs[1].text, "again");
 });
 
 test("chat rejects malformed messages and bounds publication rate", () => {

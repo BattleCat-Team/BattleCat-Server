@@ -4,6 +4,7 @@ const path = require("node:path");
 const { createGameAuthority } = require("../../backend/src/auth/game-authority.cjs");
 const { loadSettings, SERVER_DIRECTORY } = require("./settings.cjs");
 const { createLog, createCapture } = require("./log.cjs");
+const { createChatLog } = require("./chat-log.cjs");
 const { createSecureContext, listen } = require("./pow-tls.cjs");
 const { proxyList } = require("./proxy-list.cjs");
 const { serveMain, servePing } = require("./multiplexer.cjs");
@@ -19,11 +20,12 @@ const { refreshProfilePresence } = require("./services/profile-cache.cjs");
 
 let settings = loadSettings();
 const log = createLog(path.resolve(process.argv[2] || path.join(SERVER_DIRECTORY, "logs", "proxy")));
+const chatLog = createChatLog(log.directory);
 const authority = createGameAuthority(settings.authDirectory);
 // Session tokens outlive the login connection; services on later connections use them.
 const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
   profileChannels: new Set(), groupData: new Map() };
-state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches });
+state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches, logChat: chatLog });
 state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"), path.join(settings.authDirectory, "synced-playlists.ini"));
 state.hosting = {
   dedicated: settings.dedicated,
@@ -141,6 +143,7 @@ async function stop() {
   await Promise.all([...servers, ...(proxyConsole ? [proxyConsole.server] : [])]
     .map((server) => new Promise((resolve) => server.close(resolve))));
   authority.close();
+  await chatLog.close();
   await log.close();
 }
 process.on("SIGINT", stop);
