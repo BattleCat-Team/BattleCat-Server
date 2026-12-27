@@ -31,6 +31,7 @@ enum Page {
     Workers,
     Sessions,
     Players,
+    Rewards,
     Settings,
     DataPacks,
     Developer,
@@ -144,6 +145,7 @@ struct RemoteLive {
 
 pub struct App {
     matches: crate::matches::Matches,
+    rewards: crate::rewards::Editor,
     server: PathBuf,
     admin: Admin,
     services: Services,
@@ -234,6 +236,7 @@ impl App {
         let releases = repository.as_ref().ok().map(|repository| datapacks::check(repository.clone(), cc.egui_ctx.clone()));
         let mut app = Self {
             matches: crate::matches::Matches::default(),
+            rewards: crate::rewards::Editor::default(),
             admin: Admin::start(&cc.egui_ctx)?,
             services: Services::new(),
             builds,
@@ -475,6 +478,7 @@ impl App {
             self.extensions_polled = Some(Instant::now());
             self.admin.send_proxy(Purpose::Extensions, "extensions");
         }
+        if self.page == Page::Rewards { self.rewards.poll(&self.admin); }
         if self.page == Page::Players && self.players_polled.is_none_or(|polled| polled.elapsed() >= POLL) {
             self.players_polled = Some(Instant::now());
             self.admin.send_backend(Purpose::Players, "players");
@@ -512,6 +516,9 @@ impl App {
                     if self.matches.playlists.saved(answer.result) { self.admin.send(Purpose::PlaylistSync, "playlist-sync"); }
                 }
                 Purpose::PlaylistSync => self.matches.playlists.synced(answer.result),
+                Purpose::RewardsItems => self.rewards.receive_items(answer.result),
+                Purpose::RewardsTrack => self.rewards.receive(answer.result, false),
+                Purpose::RewardsSave => self.rewards.receive(answer.result, true),
                 Purpose::Status => {
                     self.polls -= 1;
                     let was_running = self.running();
@@ -732,7 +739,7 @@ impl App {
             .and_then(|res| res.as_ref().ok())
             .and_then(|v| v["workers"].as_array())
             .map_or(0, Vec::len);
-        for (page, label) in [(Page::Overview, "Overview"), (Page::Matches, "Matches"), (Page::Workers, "Workers"), (Page::Sessions, "Sessions"), (Page::Players, "Players"),
+        for (page, label) in [(Page::Overview, "Overview"), (Page::Matches, "Matches"), (Page::Workers, "Workers"), (Page::Sessions, "Sessions"), (Page::Players, "Players"), (Page::Rewards, "Rewards track"),
                               (Page::Settings, "Settings"), (Page::DataPacks, "Data packs"), (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
             let text = if page == Page::Sessions && !self.sessions.is_empty() { format!("{label} ({})", self.sessions.len()) }
                        else if page == Page::Workers && worker_count > 0 { format!("{label} ({worker_count})") }
@@ -2275,6 +2282,7 @@ impl eframe::App for App {
             Page::Workers => self.workers_page(ui),
             Page::Sessions => self.sessions_page(ui),
             Page::Players => self.players_page(ui),
+            Page::Rewards => self.rewards.show(ui, &self.admin),
             Page::Settings => self.settings_page(ui),
             Page::DataPacks => self.data_packs_page(ui),
             Page::Developer => self.developer_page(ui),

@@ -92,6 +92,12 @@ remembers that key on first contact and refuses the server if it changes.
 restart. `title`, `body` and `image` can be a single text or one per language
 (`{"en": "…", "de": "…"}`, `en` is the fallback).
 
+**The rewards track** (Season 3) gives players cosmetics for XP. Edit its tracks,
+costs and rewards on the panel's Rewards track page; see
+[docs/rewards-track.md](docs/rewards-track.md).
+
+**Badges** (Season 3): what each one counts is in [docs/badges.md](docs/badges.md).
+
 | Document | Contents |
 |---|---|
 | [docs/overview.md](docs/overview.md) | How the parts fit together; start here |

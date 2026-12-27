@@ -212,6 +212,10 @@ def stage_server(server: Path, server_repo: Path, output: Path, mode: str):
                 relative = 'backend/assets/news/' + file.name
                 existing_image = inside(output, 'server/' + relative)
                 copy(existing_image if existing_image.is_file() else file, server, relative)
+    item_images = server_repo / 'server/backend/assets/items'
+    if item_images.is_dir():
+        for file in sorted(item_images.glob('*.png')):
+            copy(file, server, 'backend/assets/items/' + file.name)
     for name in SERVER_CERTIFICATES[mode]:
         copy(server_repo / 'server/certs' / name, server, 'certs/' + name)
     for name in ('LICENSE-MIT', 'LICENSE-APACHE'):

@@ -178,7 +178,9 @@ pub struct Medal {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterMastery {
-    pub level_stat: Id,
+    /// None for characters whose mastery the client has no statistic or challenges for.
+    #[serde(default)]
+    pub level_stat: Option<Id>,
     rewards: Vec<MasteryReward>,
 }
 
@@ -208,9 +210,16 @@ struct WeaponMasteryChallengeGroup {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MasteryReward {
+    #[serde(flatten)]
+    challenge: Option<MasteryChallenge>,
+    level: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MasteryChallenge {
     challenge_uid: Id,
     group_uid: Id,
-    level: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,9 +251,19 @@ pub const BADGE_STAT_YOURE_WELCOME: &str = "61060A696705AE100002C53544FF2FCA"; /
 pub const BADGE_STAT_BFFS: &str = "61060A6966FF33810002C4F1D58D5F97"; // Healing done (500/750/1000)
 pub const BADGE_STAT_CAKE_WALK: &str = "61060A696705AFD60002C54AB60C6ADC"; // Objective time seconds (300/1500/2700)
 
+/// The badge statistics counted here and, for wins and MVPs, by the backend; `badges` counts the others.
+#[cfg(test)]
+pub const COUNTED_BADGE_STATS: [&str; 9] = [BADGE_STAT_BIG_HEAD, BADGE_STAT_LONG_FLIGHT, BADGE_STAT_ON_THE_GO, BADGE_STAT_POST_MORTAL,
+    BADGE_STAT_YOURE_WELCOME, BADGE_STAT_BFFS, BADGE_STAT_CAKE_WALK, "61060A696705AEBF0002C53F1EE91C13", "61060A696705A6490002C505DA55E23B"];
+
+#[cfg(test)]
+pub fn badge_stats() -> impl Iterator<Item = Id> {
+    config().badges.iter().map(|badge| badge.stat_uid)
+}
+
 /// Collects per-match badge GameplayStatistic deltas from authoritative match stats and
 /// event-driven counters (longshot, hipfire, afterlife kills) for backend persistence.
-pub fn match_badge_deltas(stats: &Stats, event_counts: &HashMap<&'static str, u32>) -> HashMap<String, u32> {
+pub fn match_badge_deltas<'a>(stats: &Stats, event_counts: impl IntoIterator<Item = (&'a &'static str, &'a u32)>) -> HashMap<String, u32> {
     let mut deltas = HashMap::new();
     let mut add = |uid: &str, amount: i32| {
         if amount > 0 {
@@ -738,8 +757,8 @@ pub fn gameplay_statistics_initial(build: &Build, ids: &mut IdTable, progression
     }
     if build.events.weapon_level_up.is_some() {
         for (&character, &xp) in &progression.character_xp {
-            if let Some(mastery) = config().character_mastery.get(&character) {
-                entries.push(StatEntry { stat: mastery.level_stat, value: character_level(xp), history: Vec::new() });
+            if let Some(stat) = config().character_mastery.get(&character).and_then(|mastery| mastery.level_stat) {
+                entries.push(StatEntry { stat, value: character_level(xp), history: Vec::new() });
             }
         }
     }
@@ -1031,9 +1050,10 @@ pub fn challenge_catalog(build: &Build, ids: &mut IdTable, progression: &Progres
             let level = character_level(progression.character_xp.get(character).copied().unwrap_or(0));
             let category = ChallengeCategory::FactionMastery;
             for reward in &mastery.rewards {
+                let Some(challenge) = &reward.challenge else { continue };
                 let completed = level >= reward.level;
-                statuses.push(ChallengeStatus { progress: level, threshold: reward.level, ..ChallengeStatus::group(reward.group_uid, category, completed) });
-                statuses.push(ChallengeStatus::new(reward.challenge_uid, reward.group_uid, category, level, reward.level, completed));
+                statuses.push(ChallengeStatus { progress: level, threshold: reward.level, ..ChallengeStatus::group(challenge.group_uid, category, completed) });
+                statuses.push(ChallengeStatus::new(challenge.challenge_uid, challenge.group_uid, category, level, reward.level, completed));
             }
         }
     }

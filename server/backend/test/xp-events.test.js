@@ -95,3 +95,16 @@ test("double XP events toggle weapon, player and character XP independently", ()
     assert.equal(pc2.progression.characterXp[charUid], 1600);
   });
 });
+
+test("mastery covers every weapon with levels and the Wolves", () => {
+  assert.deepEqual(Object.keys(PROG_DATA.weaponMedals).sort(), Object.keys(PROG_DATA.weaponMastery.weapons).sort());
+  const wolf = "C520FEC060392FD700050A09BA12D0CE";
+  const [bronze, silver] = PROG_DATA.characterMastery[wolf].rewards;
+  assert.deepEqual([bronze.level, silver.level], [100, 200]);
+  withProgression((progression, profileId) => {
+    const xp = 100 * PROG_DATA.characterXp.perLevel;
+    assert.deepEqual(progression.grantCharacterXp(profileId, wolf, xp - 1).unlocked, []);
+    const delta = progression.recordMatch(profileId, sampleMatch("6ACD23B05EDFC45A000330FD32B42D10", wolf));
+    assert.ok(delta.newlyUnlocked.includes(bronze.storeUid));
+  });
+});

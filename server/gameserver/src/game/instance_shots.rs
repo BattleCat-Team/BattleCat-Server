@@ -406,6 +406,7 @@ impl Instance {
         for (victim, hit) in landed.shield_hits {
             let (amount, savior) = (hit.amount, self.saved_teammate(victim, conn));
             self.confirm_shield_hit(shooter, victim, &shot.action, hit);
+            self.blitz_shield_blocked(victim, amount);
             self.credit_support(self.members[victim].member.conn(), score_feedback::Kind::Blocking, conn, amount, savior);
         }
     }

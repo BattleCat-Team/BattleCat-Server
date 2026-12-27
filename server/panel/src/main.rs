@@ -7,6 +7,7 @@ mod data;
 mod datapacks;
 mod matches;
 mod playlists;
+mod rewards;
 mod services;
 mod settings;
 

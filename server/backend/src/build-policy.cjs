@@ -17,7 +17,7 @@ function readBuilds(directory) {
     .map(name => {
       const profile = JSON.parse(fs.readFileSync(path.join(folder, name, "build.json"), "utf8"));
       return Object.freeze({ name, appBuildId: profile.appBuildId, codec: profile.codec, defaultPort: profile.defaultPort,
-        customLoadouts: profile.customLoadouts });
+        customLoadouts: profile.customLoadouts, rewardsTrack: Boolean(profile.worldInfo?.rewardsTrackSwitches?.length) });
     });
 }
 

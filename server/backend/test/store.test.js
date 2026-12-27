@@ -70,7 +70,9 @@ test("each build's catalog names its store items with the fields the SDK parser 
     for (const item of items) {
       assert.match(item.itemId, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
       assert.equal(item.spaceId, ubi.SPACE_ID);
-      assert.ok(["Durable", "Consumable"].includes(item.type));
+      // Season 3's rewards track finds a reward's game item through its catalog item.
+      if (build === "main_1963") assert.ok(item.type === "content" && /^[0-9A-F]{32}$/u.test(item.obj.uid));
+      else assert.ok(["Durable", "Consumable"].includes(item.type) && item.obj === null);
       for (const field of ["nameId", "lastModified"]) assert.equal(typeof item[field], "string");
       assert.equal(typeof item.revision, "number");
       assert.ok(Array.isArray(item.tags));

@@ -425,6 +425,10 @@
       "playCustomMatch",
       "playPvE"
     ],
+    "rewardsTrackSwitches": [
+      "battlePass",
+      "battlepassAsRewardsTrack"
+    ],
     "gameDisabledSwitches": [
       "kickAFK"
     ]

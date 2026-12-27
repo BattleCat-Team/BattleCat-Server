@@ -50,6 +50,7 @@ function send(port, method, target, { headers = {}, body } = {}) {
 function normalize(value, key = "") {
   if (typeof value === "string") {
     if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value)) return STABLE_UUIDS.has(value) ? value : "<uuid>";
+    if (/\/revival\/items\/[0-9a-f]{8}\//u.test(value)) return value.replace(/items\/[0-9a-f]{8}/u, "items/<hash>");
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value)) return "<time>";
     if (key === "version") return "<version>";
     if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(value)) return "<ticket>";
@@ -147,10 +148,13 @@ test("both client builds receive the recorded UbiServices contract", { timeout: 
   const newsFile = path.join(root, "news.json");
   fs.writeFileSync(newsFile, JSON.stringify({ news: [{ id: "1", title: "Replay news", body: "Fixed text.", placements: ["Main menu"],
     image: "news-background.png", publishedAt: "2020-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z" }] }));
+  const rewardsTrackFile = path.join(root, "rewards-track.json");
+  fs.writeFileSync(rewardsTrackFile, JSON.stringify({ tracks: [{ id: "replay", name: "Replay track", xpPerTier: 100,
+    tiers: [{ rewards: [{ item: "EE774F4B624ED8240002BC6579595E67" }] }, { rewards: [{ item: "41923D23FF2FF84EF001EC208D607E8D", quantity: 2 }] }] }] }));
   const config = {
     host: "127.0.0.1", port: 0, useTls: false, maxBodyBytes: 1_048_576, discoveryMode: true, discoveryStatus: 200,
     responseLatencyMs: 0, diagnosticSessionDelayMs: 0, logRequestBodies: false, logResponseBodies: false,
-    serverName: "BattleCat", publicBackendUrl: "", newsFile, unlocks: [],
+    serverName: "BattleCat", publicBackendUrl: "", newsFile, rewardsTrackFile, unlocks: [],
     newsAssetsDirectory: fileURLToPath(new URL("../assets/news/", import.meta.url)),
     endpoints: publicEndpoints({ publicBackendUrl: "", wsPort: 8443, publicAddress: "127.0.0.1", proxyListPort: 11001, keyStorePort: 11000 }),
   };

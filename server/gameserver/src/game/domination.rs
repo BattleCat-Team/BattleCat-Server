@@ -107,6 +107,12 @@ impl Domination {
         }).collect()
     }
 
+    /// The team that owns every point.
+    pub fn sole_owner(&self) -> Option<Team> {
+        let team = self.points.first()?.owner?;
+        self.points.iter().all(|point| point.owner == Some(team)).then_some(team)
+    }
+
     /// Each capture point's world position and current owner, for weighted spawn scoring (`pvpspawnsettings.juice`).
     pub fn capture_points(&self) -> Vec<([f32; 3], Option<Team>)> {
         self.data.points.iter().zip(&self.points).map(|(point, state)| {

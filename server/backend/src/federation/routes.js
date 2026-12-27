@@ -60,9 +60,9 @@ function normalizeVersion(version) {
   return String(version ?? "").trim().replace(/-dirty$/u, "");
 }
 
-export function createFederationRouter({ config, auth, federationStore, antiExploit, logger, centralVersion = "", inventory: sharedInventory = null }) {
+export function createFederationRouter({ config, auth, federationStore, antiExploit, logger, centralVersion = "", inventory: sharedInventory = null, rewards = null }) {
   const inventory = sharedInventory ?? (auth ? createInventory(auth, config) : null);
-  const progression = auth ? createProgression(auth, inventory) : null;
+  const progression = auth ? createProgression(auth, inventory, null, rewards) : null;
 
   function expectedVersion() {
     const configured = String(config.federation?.requiredVersion ?? "").trim();
@@ -301,7 +301,8 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
       const build = url.searchParams.get("build");
       if (!build) return { status: 400, body: { error: "missing_build" } };
       try {
-        const player = inventory.player(profileId, build);
+        const rewardsTrack = rewards?.player(profileId, build) ?? null;
+        const player = { ...inventory.player(profileId, build), rewardsTrack };
         const prog = progression.get(profileId, build);
         return { status: 200, body: { player, progression: prog } };
       } catch (error) {

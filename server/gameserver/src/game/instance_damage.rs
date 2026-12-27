@@ -1,6 +1,6 @@
 //! What a hit does: the victim's wound, and the shooter's feedback, score, XP and statistics.
 use super::*;
-use super::super::{abilities::ChargeEvent, damage_feedback, player::Attacker, progression};
+use super::super::{abilities::ChargeEvent, badges, damage_feedback, player::Attacker, progression};
 use super::super::score_feedback::{Kind, ObjectiveBonus};
 
 struct Wound {
@@ -10,6 +10,8 @@ struct Wound {
     /// The victim had full health, or a status effect, before the hit.
     from_full: bool,
     affected: bool,
+    blinded: bool,
+    smoked: bool,
     assisters: Vec<(usize, bool)>,
     revealers: Vec<usize>,
     shock_wire_owner: Option<usize>,
@@ -27,6 +29,8 @@ struct Kill {
     /// Ultra charge for a kill near Bomb!'s objective.
     objective_charge: i32,
     through_cover: bool,
+    /// The killer stands on nothing.
+    airborne: bool,
     /// Kills of bots earn less.
     xp_factor: f32,
 }
@@ -121,7 +125,47 @@ fn reward_kill(member: &mut Member, target: Id, weapon: Id, hit: &PlayerHit, wou
     frames
 }
 
+/// The kill as the badges judge it; the killer's streak already counts it.
+fn badge_kill(member: &Member, victim: usize, weapon: Id, hit: &PlayerHit, wound: &Wound, kill: &Kill, burn: bool) -> badges::Kill {
+    let now = member.server_clock();
+    let gameplay = member.gameplay.as_ref().expect("a shooter plays");
+    let player = &gameplay.player;
+    let content = crate::content::get();
+    let firearm = !hit.melee && !burn && content.weapon_group(weapon).is_some();
+    let attachments = player.loadout_contents.as_ref().and_then(|loadout| [&loadout.primary, &loadout.secondary].into_iter()
+        .find(|fitted| fitted.item_type == weapon).map(|fitted| content.fitted(weapon, &fitted.modifiers)));
+    badges::Kill {
+        now, weapon, victim, victim_feet: wound.position, feet: player.position.position,
+        faction: player.applied.map(|applied| applied.faction),
+        ultimate_active: player.abilities.active_ultimate(&player.inventory, now).is_some(),
+        melee: hit.melee, burn, alive: player.alive(), health: player.health, part: firearm.then_some(hit.part),
+        range: firearm.then(|| distance(hit.origin, hit.impact)), streak: kill.streak.max(0) as u32,
+        camo: now <= member.camo_until || skill_active(player, progression::skill_item::ACTIVE_CAMO, now),
+        eagle_vision: skill_active(player, progression::skill_item::EAGLE_VISION, now),
+        blinded: gameplay.is_blinded(now), airborne: kill.airborne, sliding: player.sliding, through_cover: kill.through_cover,
+        smoke: wound.smoked || gameplay.smoked.is_some(), victim_blinded: wound.blinded,
+        shocked_by_own_wire: wound.shock_wire_owner == Some(member.conn()),
+        hit_by_victim_at: player.attackers.iter().find(|attacker| attacker.conn == victim).map(|attacker| attacker.at),
+        attachments, objective: kill.objective,
+    }
+}
+
 impl Instance {
+    fn enemies(&self, index: usize) -> Vec<usize> {
+        let team = self.members[index].member.team;
+        self.members.iter().filter(|seat| seat.member.team.is_some() && seat.member.team != team).map(|seat| seat.member.conn()).collect()
+    }
+
+    /// Whether nothing holds up the living player's feet; false on a map without collision data.
+    fn airborne(&self, index: usize) -> bool {
+        let member = &self.members[index].member;
+        let Some(player) = member.gameplay.as_ref().map(|gameplay| &gameplay.player).filter(|player| player.alive()) else { return false };
+        let feet = player.position.position;
+        member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, self.opened_checkpoints()))
+            .is_some_and(|collision| [[0., 0.], [0.4, 0.], [-0.4, 0.], [0., 0.4], [0., -0.4]].into_iter()
+                .all(|[x, z]| collision.obstacle([feet[0] + x, feet[1] + 0.3, feet[2] + z], [feet[0] + x, feet[1] - 0.45, feet[2] + z]).is_none()))
+    }
+
     pub(super) fn damage_player(&mut self, shooter: usize, victim: usize, weapon: Id, hit: PlayerHit) {
         self.damage_player_kind(shooter, victim, weapon, hit, DamageKind::Standard);
     }
@@ -135,11 +179,17 @@ impl Instance {
             return;
         }
         let (shooter_conn, victim_conn) = (self.members[shooter].member.conn(), self.members[victim].member.conn());
+        let enemies: Vec<usize> = if wound.killed { self.enemies(shooter) } else { Vec::new() };
         let kill = wound.killed.then(|| self.kill(shooter, victim, &hit, wound.position, burn));
         let member = &mut self.members[shooter].member;
         member.stats.damage += wound.health_lost;
         for (stat, amount) in progression::damage_challenge_stats(weapon, hit.melee, wound.affected, wound.health_lost.max(0) as u32) {
             member.count_stat(stat, amount);
+        }
+        if let Some(gameplay) = &member.gameplay {
+            let (now, player) = (member.server_clock(), &gameplay.player);
+            let ultimate = player.abilities.active_ultimate(&player.inventory, now).is_some();
+            member.badges.damaged(player.applied.map(|applied| applied.faction), weapon, ultimate, wound.health_lost.max(0) as u32);
         }
         let kill = kill.map(|kill| {
             member.stats.kills += 1;
@@ -150,6 +200,10 @@ impl Instance {
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let target = remote.entity;
         let mut frames = feedback(member, (LOCAL_PLAYER, target), weapon, &hit, &wound, burn);
+        if let Some(kill) = &kill {
+            let judged = badge_kill(member, victim_conn, weapon, &hit, &wound, kill, burn);
+            member.badges.kill(&judged, &enemies);
+        }
         if let Some(kill) = &kill { frames.extend(reward_kill(member, target, weapon, &hit, &wound, kill, burn)); }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -168,6 +222,7 @@ impl Instance {
         let now = member.server_clock();
         let gameplay = member.gameplay.as_mut().expect("a victim plays");
         let affected = status_affected(gameplay, now);
+        let (blinded, smoked) = (gameplay.is_blinded(now), gameplay.smoked.is_some());
         let shock_wire_owner = gameplay.player.abilities.shock_victim.filter(|shock| shock.shocked).map(|shock| shock.owner);
         let player = &mut gameplay.player;
         let from_full = player.at_full_health(member.build);
@@ -207,7 +262,7 @@ impl Instance {
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
             frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, 0));
         }
-        let wound = Wound { applied, health_lost, killed, from_full, affected, assisters, revealers, shock_wire_owner, cancelled_ultra,
+        let wound = Wound { applied, health_lost, killed, from_full, affected, blinded, smoked, assisters, revealers, shock_wire_owner, cancelled_ultra,
             incarnation: player.incarnation, position: player.position.position };
         if let Some(Some(remote)) = member.remotes.get(&shooter_conn) {
             let source = remote.entity;
@@ -225,8 +280,9 @@ impl Instance {
         let objective_charge = objective.map_or(0, |_| self.bomb_kill_charge());
         let through_cover = !hit.melee && !burn && self.through_cover(shooter, hit.origin, hit.impact);
         self.count_kill_medals(shooter);
+        let airborne = self.airborne(shooter);
         let xp_factor = if self.members[victim].member.brain.is_some() { self.instances.bot_xp_multiplier } else { 1.0 };
-        Kill { streak: 0, score: 0, weapon_xp: 0, savior, objective, objective_charge, through_cover, xp_factor }
+        Kill { streak: 0, score: 0, weapon_xp: 0, savior, objective, objective_charge, through_cover, airborne, xp_factor }
     }
 
     /// The objective bonus of killing `victim`, who fell at `position`.
@@ -247,7 +303,10 @@ impl Instance {
             self.credit_score_event(shooter, Kind::UltimateCancelled, None, target, Some(ultra), "ultimate-cancelled");
         }
         for (conn, kill_assist) in wound.assisters { self.credit_assist(conn, victim_conn, kill_assist); }
+        self.members[victim].member.badges.died(killer.map(|killer| (killer, weapon)));
         if killer.is_some() {
+            if let Some(owner) = wound.shock_wire_owner.or_else(|| progression::is_skill(weapon, progression::skill_item::SHOCK_WIRE).then_some(shooter_conn))
+                .and_then(|owner| self.index_of(owner)) { self.members[owner].member.badges.shock_wire_kill(); }
             self.count_kill_support_skill_stats(shooter_conn, &wound.revealers, wound.shock_wire_owner);
             self.score_kill(shooter);
         }

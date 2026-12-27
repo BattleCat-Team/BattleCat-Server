@@ -57,13 +57,13 @@ pub fn remove_entity(build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
 /// The local player's owned store items: store UID and quantity pairs the client keeps
 /// (with the store ownership switches, an item is usable only with a positive quantity),
 /// then the store UIDs it removes.
-pub fn owned_store_items(build: &Build, items: &[Id], ids: &mut IdTable) -> Vec<u8> {
-    let mut frames = announce(build, ids, items);
+pub fn owned_store_items(build: &Build, items: &[(Id, i32)], ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = announce(build, ids, &items.iter().map(|&(item, _)| item).collect::<Vec<_>>());
     let mut w = Writer::with_ids(ids);
     w.uint(u32::try_from(items.len()).expect("owned store item count"));
-    for &item in items {
+    for &(item, quantity) in items {
         w.id(item);
-        w.int(1);
+        w.int(quantity);
     }
     w.uint(0);
     frames.extend(w.into_message(build.events.owned_store_items));
@@ -620,12 +620,12 @@ mod tests {
         for build in all() {
             let mut ids = table();
             let mut reader = crate::wire::FrameReader::default();
-            reader.push(&owned_store_items(build, &cards, &mut ids));
+            reader.push(&owned_store_items(build, &[(cards[0], 1), (cards[1], 5000)], &mut ids));
             let announcement = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
             assert_eq!((announcement.opcode, &announcement.body[..2]), (build.events.id_table, &[3, 2][..]));
             let event = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
-            // Two entries (indices 3 and 4, quantity 1 as ZigZag), then no removals.
-            assert_eq!((event.opcode, event.body), (build.events.owned_store_items, vec![2, 3, 2, 4, 2, 0]));
+            // Two entries (indices 3 and 4, quantities 1 and 5000 as ZigZag), then no removals.
+            assert_eq!((event.opcode, event.body), (build.events.owned_store_items, vec![2, 3, 2, 4, 0x90, 0x4e, 0]));
             assert!(reader.next_frame().unwrap().is_none());
         }
     }

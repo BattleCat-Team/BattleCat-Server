@@ -407,12 +407,16 @@ impl Instance {
             for sweep in sweeps {
                 let Some(reached) = reach_player(member, sweep) else { continue };
                 frames.extend(reached);
-                applied.push((sweep.controller, sweep.weapon));
+                applied.push((sweep.controller, sweep.weapon, conn));
                 self.log.event("lockout-reached", json!({"instance": self.id, "source": sweep.key.0, "victim": conn}));
             }
             if !frames.is_empty() { seat.send(("lockout", frames), &self.log); }
         }
-        for (controller, weapon) in applied {
+        for (controller, weapon, victim) in applied {
+            if let Some(index) = self.index_of(controller) {
+                let member = &mut self.members[index].member;
+                member.badges.swept(member.server_clock(), victim, weapon);
+            }
             let stat = match progression::damage_source(weapon) {
                 progression::DamageSource::Gadget => progression::challenge_stat::DEVICE_STATUSES,
                 _ if progression::is_skill(weapon, progression::skill_item::SPIDERBOT) => progression::challenge_stat::SPIDERBOT_EFFECTS,

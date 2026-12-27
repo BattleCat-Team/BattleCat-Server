@@ -170,6 +170,18 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     assert.deepEqual(after.stats, {});
     assert.equal(after.statHistory.length, 0);
     assert.equal(after.lastMatchResult, null);
+
+    // A statistic that keeps the best match only rises above the earlier best, also when the player left early.
+    const fineAttire = JSON.parse(fs.readFileSync(new URL("../../../data/content/progression.json", import.meta.url), "utf8")).badges
+      .filter((badge) => badge.name === "Fine Attire");
+    const [{ statUid: attire }] = fineAttire;
+    const bestOf = (value) => prog.recordMatch(user.id, match({ statBests: { [attire]: value } })).newlyUnlocked;
+    assert.deepEqual(bestOf(3), [fineAttire[0].rewardStoreUid]);
+    assert.deepEqual(bestOf(3), []);
+    prog.recordLeave(user.id, JSON.stringify({ kills: 0, deaths: 0, assists: 0, score: 0, damage: 0,
+      playtimeSeconds: 0, factionPlaytime: {}, statDeltas: {}, statBests: { [attire]: 5 } }));
+    assert.equal(prog.get(user.id).stats[attire], 5);
+    assert.deepEqual(bestOf(6), [fineAttire[2].rewardStoreUid]);
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
