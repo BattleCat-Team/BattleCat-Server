@@ -1243,6 +1243,33 @@ mod tests {
     }
 
     #[test]
+    fn stolas_keeps_a_heading_a_late_viewer_accepts_while_its_target_circles_it() {
+        use std::f32::consts::PI;
+        let ability = crate::content::get().ability(Id::from_guid("3AB3094D62EC7C86000492DBA7C3C2B2").unwrap()).unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("Stolas") };
+        let frame = Message::parse(&fixture!("season3-stolas-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.elapsed_ms = 0;
+        request.end.position = [0.; 3];
+        for side in [1., -1.] {
+            let mut device = Deployment::accepted(&request, npc, ability.item, request.input_clock, 0,
+                Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+            device.phase = Phase::Linked;
+            device.linked_at = 1;
+            let mut now = 0;
+            while !device.hovering() { now += 33; device.fly_turret(now, None); }
+            let [x, y, z] = device.hover.unwrap().anchor;
+            for step in 0..300 {
+                now += 33;
+                let angle = side * step as f32 * 0.05;
+                device.track_target(npc.turret.unwrap(), Some((2, [x + 20. * angle.sin(), y, z + 20. * angle.cos()])), now);
+                device.fly_turret(now, None);
+                assert!(device.yaw().abs() <= PI, "heading {} after {step} steps", device.yaw());
+            }
+        }
+    }
+
+    #[test]
     fn legion_clears_floor_seams_but_not_solid_walls() {
         let solid = crate::game::collision::Blocks { sight: true, shots: true };
         // A floor seam just above the predicted root, as in the captured Arena deployment.

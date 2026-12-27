@@ -12,6 +12,12 @@ pub struct Tracking {
     rng: u64,
 }
 
+/// The same angle within ±π. A client leaves with DELTA-08 when an NPC is created with a heading outside that.
+fn wrapped(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
 impl Tracking {
     pub fn new(yaw: f32) -> Self {
         Self { target: None, acquired_at: 0, stepped: None, seen_at: None, yaw, speed: 0., rng: 0x9E37_79B9_7F4A_7C15 ^ u64::from(yaw.to_bits()) }
@@ -37,12 +43,11 @@ impl Tracking {
         }
         let d: [f32; 3] = std::array::from_fn(|i| point[i] - origin[i]);
         let desired = d[0].atan2(d[2]);
-        let difference = |a: f32, b: f32| (a - b + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         self.speed = (self.speed + config.rotation_acceleration_degrees.to_radians() * dt).min(config.max_rotation_degrees.to_radians());
-        self.yaw += difference(desired, self.yaw).clamp(-self.speed * dt, self.speed * dt);
+        self.yaw = wrapped(self.yaw + wrapped(desired - self.yaw).clamp(-self.speed * dt, self.speed * dt));
         let distance = d[0].hypot(d[2]);
         let aim = [origin[0] + distance * self.yaw.sin(), point[1], origin[2] + distance * self.yaw.cos()];
-        if now < self.acquired_at || difference(desired, self.yaw).abs() > config.firing_angle_degrees.to_radians() {
+        if now < self.acquired_at || wrapped(desired - self.yaw).abs() > config.firing_angle_degrees.to_radians() {
             return (Some(aim), None);
         }
         // Uniform over the spread cone's disc: Skill013Aim has accuracy 100, so the weapon's spread is the only error.
