@@ -1513,7 +1513,8 @@ mod tests {
             assert!(member.handle(&completed, 4).is_none());
             assert!(member.gameplay.as_ref().unwrap().player.position_correction.is_none());
             member.gameplay.as_mut().unwrap().respawn(build, plan.spawn, &mut member.ids, 5).unwrap();
-            assert_eq!(member.gameplay.as_ref().unwrap().player.position_correction, Some(plan.spawn));
+            let player = &member.gameplay.as_ref().unwrap().player;
+            assert_eq!((player.position_correction, player.origin), (None, plan.spawn.position), "a respawn rebases the client at once");
             assert!(member.handle(&completed, 6).is_none(), "later respawns do not rearm initial placement");
 
             let mut practice = Gameplay::default();

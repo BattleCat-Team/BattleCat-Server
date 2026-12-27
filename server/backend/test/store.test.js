@@ -213,6 +213,7 @@ for (const build of builds) {
     const challengeWeapon = (name) => released(build).find((item) => item.name === name && CHALLENGE_REWARDS.has(item.store)).item;
     const p90 = challengeWeapon("P90");
     const burstPistol = challengeWeapon("93R");
+    const neverSaved = released(build).find((item) => item.category === "Weapons" && CHALLENGE_REWARDS.has(item.store) && ![p90, burstPistol].includes(item.item)).item;
     const locked = customLoadout(p90);
     locked.loadout.secondary.item = burstPistol;
     inventory.grant(profile, "Weapons");
@@ -224,13 +225,14 @@ for (const build of builds) {
     assert.ok(player.challengeLocked.includes(p90));
     assert.ok(player.challengeLocked.includes(burstPistol));
     assert.throws(() => save("0", "primary", locked), /is not owned/u);
-    assert.throws(() => save("1", "edit", locked), /is not owned/u);
+    assert.throws(() => save("1", "edit", customLoadout(neverSaved)), /is not owned/u);
     const repair = structuredClone(locked);
     repair.loadout.primary = entry.loadout.primary;
     assert.throws(() => save("1", "primary", repair), /is not owned/u);
+    assert.deepEqual(save("1", "edit", locked), locked, "a copy keeps the locked weapons of a saved loadout");
     assert.deepEqual(save("0", "primary", repair), repair);
     assert.deepEqual(save("0", "secondary", entry), entry);
-    assert.deepEqual(inventory.player(profile, build).loadouts, { 0: entry });
+    assert.deepEqual(inventory.player(profile, build).loadouts, { 0: entry, 1: locked });
   });
 }
 

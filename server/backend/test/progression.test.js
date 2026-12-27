@@ -310,6 +310,8 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
       grantItems: (id, stores) => store.grantItems(id, stores),
       revokeItems: (id, stores) => store.revokeItems(id, stores),
       inventory: (id) => store.inventory(id),
+      spentBoosterStock: (id) => store.spentBoosterStock(id),
+      boosters: (id) => store.boosters(id),
       cosmetics: (id, build) => store.cosmetics(id, build),
       equip: (id, build, slot, item) => store.equip(id, build, slot, item),
       loadouts: (id, build) => store.loadouts(id, build),
@@ -386,12 +388,16 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
     assert.throws(() => prog.startPrestige(user.id, "main_1963"), /already prestiging/u);
     assert.throws(() => prog.unlockPrestigeGear(user.id, acr), /no prestige tokens/u);
 
-    // Saved loadout using locked ACR is preserved on join (not wiped), while saving prestige-locked gear is rejected!
-    assert.ok(inv.player(user.id, "main_1963").loadouts["0"]);
-    assert.throws(() => inv.saveLoadout(user.id, "main_1963", "0", "edit", JSON.stringify(acrLoadout)), /locked by prestige/u);
-
-    // Advance Track 1 through Tier 1 (14500 XP) -> unlocks TAC-50 (6ACD23B05EE02ED30003EAB4FBB06551).
+    // A saved loadout keeps its locked ACR and can still be renamed; the game server refuses to select it.
+    // Locked gear that no saved loadout holds is rejected.
     const tac50 = "6ACD23B05EE02ED30003EAB4FBB06551";
+    const tac50Loadout = structuredClone(acrLoadout);
+    tac50Loadout.loadout.primary.item = tac50;
+    assert.ok(inv.player(user.id, "main_1963").loadouts["0"]);
+    inv.saveLoadout(user.id, "main_1963", "0", "edit", JSON.stringify({ ...acrLoadout, name: "Renamed" }));
+    assert.throws(() => inv.saveLoadout(user.id, "main_1963", "0", "edit", JSON.stringify(tac50Loadout)), /locked by prestige/u);
+
+    // Advance Track 1 through Tier 1 (14500 XP) -> unlocks TAC-50.
     const step1 = prog.grantPrestigeXp(user.id, "14500");
     assert.equal(step1.prestigeLevelAfter, 2);
     assert.deepEqual(step1.unlockedItems, [tac50]);

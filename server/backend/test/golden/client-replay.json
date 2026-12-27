@@ -501,7 +501,6 @@
               "validateStoreItemOwnership_Cosmetics": true,
               "validateStoreItemOwnership_WeaponsAndAttachments": true,
               "playCasual": true,
-              "playCustomMatch": true,
               "playShootingGallery": true,
               "playHighlightedMode": true,
               "playScreenWithNewModeShortcut": true
