@@ -59,6 +59,12 @@ test("hit checks block by default and can only log", t => {
   assert.throws(() => loadServerConfig(directory(t, ""), { XD_GAMESERVER_HIT_CHECKS: "off" }));
 });
 
+test("the noclip lock only logs unless the host turns it on", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).antiCheat.noclipLock, "log");
+  assert.equal(loadServerConfig(directory(t, "[AntiCheat]\nNoclipLock=Block\n"), {}).antiCheat.noclipLock, "block");
+  assert.throws(() => loadServerConfig(directory(t, ""), { XD_GAMESERVER_NOCLIP_LOCK: "off" }));
+});
+
 test("movement packets are off unless the host turns each part on", t => {
   assert.deepEqual({ ...loadServerConfig(directory(t, ""), {}).network },
     { datagramMovement: false, datagramInput: false, compactFormat: false, positionRounding: false });

@@ -27,6 +27,8 @@ pub enum Purpose {
     /// Backend console: the player list, one player's categories, and a change to them.
     Players,
     Summary(String),
+    /// The matches the anti-cheat flagged of one player.
+    Flags(String),
     Inventory(String),
     Matches,
     Scoreboards,

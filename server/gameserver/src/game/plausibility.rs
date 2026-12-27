@@ -17,6 +17,11 @@ pub const MAX_INPUT_PAUSE_MS: u64 = 2000;
 const MAX_SPEED: f32 = 10.;
 /// Horizontal distance that may arrive together; a longer jump is a teleport.
 const MAX_STRIDE: f32 = 10.;
+/// How long reports from before a placement may keep arriving. A client that is still elsewhere by then stays there.
+const STALE_LIMIT_MS: u64 = 5000;
+/// Action fields per second that other players receive from one player, and how many may arrive together. The fastest
+/// shotgun stays far below it, also when a stall holds back two seconds of its fire.
+const RELAY_FIELDS: f32 = 30_000.;
 /// After implausible movement, the player's shots count again after this time.
 pub const SUSPECT_MS: u64 = 2000;
 /// How far a trail reaches back: past the rewind limit, to tell hits refused for it.
@@ -363,21 +368,24 @@ pub struct MovementBudget {
     metres: f32,
     at: u64,
     placed: bool,
+    /// When the first stale report since the placement arrived.
+    stale_since: Option<u64>,
     /// Distance a server-approved teleport lets the next reports cover.
     granted: f32,
 }
 
 impl Default for MovementBudget {
     fn default() -> Self {
-        Self { metres: MAX_STRIDE, at: 0, placed: false, granted: 0. }
+        Self { metres: MAX_STRIDE, at: 0, placed: false, stale_since: None, granted: 0. }
     }
 }
 
 impl MovementBudget {
     /// The server placed the player. Records already in flight still carry the old position, so
-    /// positions farther than a stride from the placement are stale until one arrives near it.
+    /// positions farther than a stride from the placement are stale until one arrives near it or their time is up.
     pub fn place(&mut self) {
         self.placed = true;
+        self.stale_since = None;
     }
 
     /// A teleport the server approved: the next reports may cover `metres` more.
@@ -387,7 +395,7 @@ impl MovementBudget {
     pub fn spend(&mut self, from: [f32; 3], to: [f32; 3], now: u64) -> Movement {
         let distance = (to[0] - from[0]).hypot(to[2] - from[2]);
         if self.placed {
-            if distance > MAX_STRIDE { return Movement::Stale; }
+            if distance > MAX_STRIDE && now.saturating_sub(*self.stale_since.get_or_insert(now)) < STALE_LIMIT_MS { return Movement::Stale; }
             self.placed = false;
         }
         let elapsed = now.saturating_sub(self.at) as f32 / 1000.;
@@ -399,6 +407,29 @@ impl MovementBudget {
         }
         self.metres -= distance;
         Movement::Plausible
+    }
+}
+
+/// What a player's actions may cost the others: refills at `RELAY_FIELDS` and holds one second of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RelayBudget {
+    fields: f32,
+    at: u64,
+}
+
+impl Default for RelayBudget {
+    fn default() -> Self { Self { fields: RELAY_FIELDS, at: 0 } }
+}
+
+impl RelayBudget {
+    /// Takes an action of `fields` at `now`; false when it is too large to pass on.
+    pub fn take(&mut self, fields: usize, now: u64) -> bool {
+        self.fields = (self.fields + now.saturating_sub(self.at) as f32 / 1000. * RELAY_FIELDS).min(RELAY_FIELDS);
+        self.at = now;
+        let fields = fields as f32;
+        if fields > self.fields { return false; }
+        self.fields -= fields;
+        true
     }
 }
 
@@ -539,6 +570,22 @@ mod tests {
         assert_eq!(budget.spend(spawn, [0.5, 0., 0.], 1010), Movement::Stale);
         assert_eq!(budget.spend(spawn, [100.2, 0., 0.], 1020), Movement::Plausible);
         assert_eq!(budget.spend([100.2, 0., 0.], [130., 0., 0.], 1070), Movement::Implausible);
+    }
+
+    #[test]
+    fn a_client_that_ignores_its_placement_is_followed_again_after_a_while() {
+        let mut budget = MovementBudget::default();
+        let (spawn, elsewhere) = ([100., 0., 0.], [160., 0., 0.]);
+        for round in [0, 60_000] {
+            budget.place();
+            assert_eq!(budget.spend(spawn, elsewhere, round + 1000), Movement::Stale);
+            assert_eq!(budget.spend(spawn, elsewhere, round + 999 + STALE_LIMIT_MS), Movement::Stale);
+            assert_eq!(budget.spend(spawn, elsewhere, round + 1000 + STALE_LIMIT_MS), Movement::Implausible);
+            assert_eq!(budget.spend(elsewhere, [160.2, 0., 0.], round + 1033 + STALE_LIMIT_MS), Movement::Plausible);
+        }
+        // A silent connection does not use up the time: only reports from elsewhere do.
+        budget.place();
+        assert_eq!(budget.spend(spawn, elsewhere, 200_000), Movement::Stale);
     }
 
     #[test]

@@ -70,6 +70,7 @@ pub struct Gameplay {
     pub(super) volume_damage_at: u64,
     shot_budget: super::plausibility::ShotBudget,
     movement_budget: super::plausibility::MovementBudget,
+    pub(super) conduct: super::conduct::Conduct,
     /// Shots before this server clock deal no damage, after implausible movement.
     suspect_until: u64,
     /// Counts for the session log and the panel: shots beyond the weapon's cadence, implausible moves and the
@@ -166,7 +167,7 @@ impl Gameplay {
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
+            conduct: Default::default(), suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
             initial_spawn: InitialSpawn::Completed, placing_since: None,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
@@ -181,7 +182,7 @@ impl Gameplay {
         player.abilities.charge_rules = plan.rules.ultimate_charge;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, preparing: false, match_started: false,
+            conduct: Default::default(), suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, preparing: false, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, placing_since: None, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
@@ -273,7 +274,10 @@ impl Gameplay {
     pub(super) fn take_teleports(&mut self) -> Vec<(super::skills::Targets, content::Teleport)> { std::mem::take(&mut self.teleports) }
 
     /// The server approved a teleport of `metres`: the movement check lets the dash's reports through.
-    pub(super) fn grant_teleport(&mut self, metres: f32) { self.movement_budget.grant(metres); }
+    pub(super) fn grant_teleport(&mut self, metres: f32) {
+        self.movement_budget.grant(metres);
+        self.conduct.excused();
+    }
 
     /// Moves the player to `spawn` through the next input acknowledgement's correction, which the client takes as
     /// its new transform (Ultra008's teleport: S3's client dash ends at once, see docs/abilities.md).
@@ -471,6 +475,7 @@ impl Gameplay {
         {
             self.player.origin = correction.position;
             self.movement_budget.place();
+            self.conduct.excused();
             let clock = self.player.clock.now(server_clock);
             frames.extend(input::ack(build, LOCAL_PLAYER, checkpoint, clock, Some(correction), ids));
         }
@@ -564,6 +569,7 @@ impl Gameplay {
         let clock = match checkpoint {
             Some(checkpoint) => {
                 self.shot_budget.arrive(server_clock);
+                self.conduct.heard(checkpoint.clock, server_clock);
                 player.arrivals.record(server_clock, checkpoint.clock);
                 player.clock.observe(checkpoint.clock, server_clock)
             }
@@ -603,6 +609,7 @@ impl Gameplay {
         if let Some(correction) = correction {
             self.player.origin = correction.position;
             self.movement_budget.place();
+            self.conduct.excused();
         }
         reply.extend(input::ack(build, LOCAL_PLAYER, checkpoint, clock, correction, ids));
         reply.extend(echoes);
@@ -624,6 +631,7 @@ impl Gameplay {
         let mut confirmed = Vec::new();
         for action in &batch.navigation_actions {
             if newer(&mut player.navigation, action.echo.sequence) {
+                self.conduct.excused();
                 confirmed.push((build.events.navigation_action, action.echo.clone().at_clock(clock)));
             }
         }
@@ -708,10 +716,15 @@ impl Gameplay {
         player.weapon = Some(action.echo.sequence);
         bonus.add(player.weapon_bonus(build));
         let after = player.inventory.weapon(action.item).unwrap().0;
+        if after.clip > before.clip && let Some(weapon) = build.combat.weapons.get(&action.item_type)
+            && let Some(takes) = if before.clip > 0 { weapon.reload_ms } else { weapon.empty_reload_ms.or(weapon.reload_ms) } {
+            self.conduct.reloaded(action.item_type, takes);
+        }
         let health_fed = skill.is_some_and(|skill| skill.health_ammo().is_some());
         // Health-fed weapons report hit rays without consuming clip ammunition.
         let rounds = if health_fed { i32::from(!action.rays.is_empty()) } else { before.spent(after) };
         if rounds <= 0 || action.reload_state != 0 { return (Vec::new(), confirm); }
+        if !health_fed && before.clip == 0 { self.conduct.unloaded_shot(); }
         if player.alive() { return (self.on_rounds(build, action, rounds, bonus, ids, moment), confirm); }
         // Rounds a dying client still fired before it learned of its death only hit soldiers.
         if !health_fed && let Some(late) = player.late_round(action, server_clock)
@@ -728,8 +741,9 @@ impl Gameplay {
     /// without the correction all its shots stay without effect until it dies.
     fn refuse_ammo(&mut self, action: &super::actions::WeaponAction, server: content::Ammo, server_clock: u64) -> bool {
         let Some(reported) = action.ammo_operations.as_ref().filter(|operations| !operations.is_empty()) else { return false };
-        if !self.player.alive() || self.player.inventory.is_sidearm(action.item)
-            || self.ammo_corrected_at.is_some_and(|at| server_clock < at + AMMO_CORRECTION_MS) { return false; }
+        if !self.player.alive() || self.player.inventory.is_sidearm(action.item) { return false; }
+        if action.reload_state == 0 && server.clip == 0 { self.conduct.unloaded_shot(); }
+        if self.ammo_corrected_at.is_some_and(|at| server_clock < at + AMMO_CORRECTION_MS) { return false; }
         self.ammo_corrected_at = Some(server_clock);
         self.refused_ammo.push(RefusedAmmo { weapon: action.item_type, reported: reported.clone(), server });
         true
@@ -737,7 +751,7 @@ impl Gameplay {
 
     /// Accepts the rounds a living player fired, as far as the weapon, its status and the plausibility checks allow.
     fn on_rounds(&mut self, build: &Build, action: &super::actions::WeaponAction, rounds: i32, mut bonus: crate::build::CombatBonus, ids: &mut IdTable, moment: Moment) -> Vec<u8> {
-        let Moment { server_clock, held, acted_at, .. } = moment;
+        let Moment { server_clock, raw_clock, held, acted_at, .. } = moment;
         if self.fire_blocked(server_clock) { return Vec::new(); }
         let player = &mut self.player;
         let skill_weapon = player.inventory.is_skill_weapon(action.item);
@@ -750,6 +764,12 @@ impl Gameplay {
         };
         if !allowed { return Vec::new(); }
         bonus.rpm += revved;
+        if let Some(weapon) = build.combat.weapons.get(&action.item_type) {
+            self.conduct.fired(action.item_type, weapon, bonus, rounds, raw_clock);
+            for ray in &action.rays {
+                if let Some(origin) = ray.origin { self.conduct.aimed(player.position.angle, origin, ray.end); }
+            }
+        }
         // Nor do rounds beyond the weapon's cadence or right after implausible movement.
         let plausible = server_clock >= self.suspect_until && build.combat.weapons.get(&action.item_type)
             .is_none_or(|weapon| self.shot_budget.take(weapon, bonus, rounds, server_clock));
@@ -841,12 +861,18 @@ impl Gameplay {
         let player = &mut self.player;
         if player.position_correction.is_none() && let Some(heading) = batch.heading(player.input, checkpoint) {
             player.position.angle = heading;
+            if player.alive() { self.conduct.looked(heading, checkpoint.clock); }
         }
         if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
         if let Some(sprinting) = batch.sprinting(player.input, checkpoint) { player.sprinting = sprinting; }
         if let Some(sliding) = batch.sliding(player.input, checkpoint) { player.sliding = sliding; }
         let Some(position) = batch.world_position(player.input, checkpoint, player.origin).filter(|_| moves) else { return Vec::new() };
-        let movement = self.movement_budget.spend(player.position.position, position, server_clock);
+        let from = player.position.position;
+        let movement = self.movement_budget.spend(from, position, server_clock);
+        match movement {
+            Movement::Plausible => self.conduct.moved((position[0] - from[0]).hypot(position[2] - from[2]), checkpoint.clock),
+            Movement::Stale | Movement::Implausible => self.conduct.displaced(),
+        }
         if movement == Movement::Implausible {
             self.suspect_until = server_clock + super::plausibility::SUSPECT_MS;
             self.implausible_moves += 1;
@@ -969,6 +995,9 @@ pub(super) struct TeleportStrike {
     pub amount: f32,
     pub due: u64,
 }
+
+#[cfg(test)]
+mod attacks;
 
 #[cfg(test)]
 mod tests {

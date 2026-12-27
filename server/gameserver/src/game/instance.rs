@@ -138,6 +138,7 @@ pub struct Instances {
     limit: usize,
     tick_rate: u32,
     hit_checks: HitChecks,
+    noclip_lock: HitChecks,
     /// Fill a match's open slots with bots using this difficulty preset.
     bots: Option<super::bots::Preset>,
     /// XP multiplier for kills/assists against bots (0.0 to 1.0); match/objective XP scales by bot ratio.
@@ -180,13 +181,18 @@ struct Status {
 
 impl Instances {
     pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
-        Self { limit, tick_rate, hit_checks, bots: None, bot_xp_multiplier: 0.25, collision_improvements: true,
+        Self { limit, tick_rate, hit_checks, noclip_lock: HitChecks::Log, bots: None, bot_xp_multiplier: 0.25, collision_improvements: true,
             lag_compensation: true, netcode_debug: false, backend: None, proxy: None, headless: false,
             next: AtomicU64::new(1), running: Mutex::new(HashMap::new()) }
     }
 
     pub fn with_bots(mut self, bots: Option<super::bots::Preset>) -> Self {
         self.bots = bots;
+        self
+    }
+
+    pub fn with_noclip_lock(mut self, noclip_lock: HitChecks) -> Self {
+        self.noclip_lock = noclip_lock;
         self
     }
 
@@ -1007,16 +1013,7 @@ impl Instance {
                     let profile = member.admission.player.profile.clone();
                     let conn = member.conn();
                     let log = log.clone();
-                    let anticheat = member.gameplay.as_ref().and_then(|gp| {
-                        let flagged = gp.rejected_shots > 0 || gp.implausible_moves > 0 || !gp.rejected_hits.is_empty();
-                        flagged.then(|| crate::backend::AntiCheatReport {
-                            match_id: plan.id.to_guid(),
-                            username: member.admission.player.name.clone(),
-                            shots_over_cadence: gp.rejected_shots,
-                            implausible_moves: gp.implausible_moves,
-                            rejected_hits: gp.rejected_hits.iter().map(|(&k, &v)| (k.to_owned(), v)).collect(),
-                        })
-                    });
+                    let anticheat = anticheat_report(member);
                     tokio::spawn(async move {
                         if let Err(error) = backend.record_match(&profile, &request).await {
                             log.event("progression-save-failed", json!({"conn": conn, "profile": profile, "error": format!("{error:#}")}));
@@ -2625,7 +2622,8 @@ impl Instance {
         self.weapon_drops.remove(request.pile);
         self.weapon_drops.add(super::weapon_drops::Thrown { position, flight: Duration::ZERO, weapon: old }, now, true);
         if !seat.send(("weapon-swap", frames), &self.log) {
-            let left = self.members.remove(index);
+            let mut left = self.members.remove(index);
+            log_conduct(&mut left.member, &self.log);
             self.forget(conn, departure(&left.member));
         }
         let (landed, mut removed) = self.weapon_drops.tick(now);
@@ -3136,6 +3134,9 @@ impl Instance {
         };
         relayed.complete_from(&sender.gameplay.as_ref().expect("gameplay").player.input_history, health, origin);
         relayed.lead_with(&mut sender.late_actions);
+        let clock = sender.server_clock();
+        let refused = relayed.limit_actions(|fields| sender.relay_budget.take(fields, clock));
+        if refused > 0 { self.log.event("relay-limited", json!({"conn": conn, "actions": refused})); }
         let basic = sender.build.actions.basic;
         if health > 0 { sender.laid_down = None; }
         if let Some(body) = &sender.laid_down && let Some(seq) = relayed.keep_down(body, basic) {
@@ -3485,6 +3486,8 @@ impl Instance {
             let feet = player.position.position;
             if !player.alive() || !plan.loading.kill_volumes.iter().any(|rows| super::zone_control::inside_box(rows, feet)) { continue; }
             self.log.event("kill-volume", json!({"instance": self.id, "conn": member.conn(), "position": feet}));
+            // Boxes also lie above maps, where only a flying player gets.
+            self.members[index].member.gameplay.as_mut().expect("a match member plays").conduct.unsupported(feet);
             self.damage_player(index, index, Id::NULL, PlayerHit { origin: feet, impact: feet, part: TargetPart::Body,
                 amount: f32::INFINITY, rewind: 0, melee: false, hard_headed: false });
         }
@@ -4918,6 +4921,32 @@ fn scored_respawn_point(
     top[random(top.len())]
 }
 
+/// What the checks of a player's match refused or flagged, if anything.
+fn anticheat_report(member: &Member) -> Option<crate::backend::AntiCheatReport> {
+    let gameplay = member.gameplay.as_ref()?;
+    let flags = gameplay.conduct.flags();
+    if gameplay.rejected_shots == 0 && gameplay.implausible_moves == 0 && gameplay.rejected_hits.is_empty() && flags.is_empty() { return None; }
+    Some(crate::backend::AntiCheatReport {
+        match_id: member.match_plan().map(|plan| plan.id.to_guid()).unwrap_or_default(),
+        username: member.admission.player.name.clone(),
+        shots_over_cadence: gameplay.rejected_shots,
+        implausible_moves: gameplay.implausible_moves,
+        rejected_hits: gameplay.rejected_hits.iter().map(|(&reason, &count)| (reason.to_owned(), count)).collect(),
+        kills: member.stats.kills,
+        deaths: member.stats.deaths,
+        flags,
+    })
+}
+
+/// Logs how a player who leaves a match fired and moved in it.
+fn log_conduct(member: &mut Member, log: &EventLog) {
+    let (conn, player) = (member.conn(), member.admission.player.name.clone());
+    let Some(plan) = member.match_plan().filter(|_| member.brain.is_none()) else { return };
+    let Some(gameplay) = member.gameplay.as_mut() else { return };
+    log.event("player-conduct", json!({"conn": conn, "player": player, "match": plan.id.to_guid(),
+        "flags": gameplay.conduct.flags(), "conduct": gameplay.conduct.summary()}));
+}
+
 /// The agent of connection `conn` in `member`'s ID table: its own player or a created remote.
 /// A member's team and feet when they leave a match alive.
 fn departure(member: &Member) -> Option<(team::Team, [f32; 3])> {
@@ -5847,6 +5876,27 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_player_leaving_a_match_logs_how_they_fired_and_moved() {
+        let log = log("match-conduct");
+        let mut events = log.watch();
+        let plan = super::super::match_world::test_plan(crate::build::season3(), 1, 0, 0, 2);
+        let (outgoing, queue) = channel(8);
+        let mut instance = instance(WorldKind::Match, None, vec![Seat { member: match_member(1, plan, &log), outgoing, slot: 0 }], &log);
+        instance.on_tick();
+        drop(queue);
+        instance.on_tick();
+        assert!(instance.members.is_empty());
+        let mut conducts = Vec::new();
+        while let Ok(line) = events.try_recv() {
+            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if event["event"] == "player-conduct" { conducts.push(event); }
+        }
+        assert_eq!(conducts.len(), 1);
+        assert_eq!((&conducts[0]["conn"], &conducts[0]["match"]), (&json!(1), &json!(plan.id.to_guid())));
+        assert_eq!(conducts[0]["conduct"]["longAirborneMs"], 0);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_instances_are_isolated_and_preserve_roster_teams_even_when_bravo_arrives_first() {
         let log = log("match-isolation");
@@ -6086,6 +6136,35 @@ mod tests {
         instance.credit_support(1, score_feedback::Kind::Blocking, 3, 100., instance.saved_teammate(0, 3));
         assert_eq!(score(&instance, 0), events * 65 + 2 * (10 + 15), "two Blocking events with Savior Blocking");
         assert!(!instance.saved_teammate(1, 3), "player 2 blocking the enemy who hit them saves no teammate");
+    }
+
+    #[tokio::test]
+    async fn a_noclip_deals_no_damage_only_where_the_host_blocks_it_but_can_always_be_hit() {
+        let log = log("noclip-lock");
+        for (lock, flying, refused) in [(HitChecks::Log, true, false), (HitChecks::Block, true, true), (HitChecks::Block, false, false)] {
+            let members = (1..=2).map(|conn| {
+                let mut member = playing(conn, &log);
+                member.team = Some(if conn == 2 { team::Team::Bravo } else { team::Team::Alpha });
+                Seat { member, outgoing: channel(64).0, slot: conn as u64 - 1 }
+            }).collect();
+            let mut instance = instance(WorldKind::Match, None, members, &log);
+            instance.instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_noclip_lock(lock));
+            instance.share();
+            let clock = instance.members[0].member.server_clock();
+            let conduct = &mut instance.members[0].member.gameplay.as_mut().unwrap().conduct;
+            conduct.heard(clock as i64, clock);
+            conduct.footing(Some(true), [0.; 3], clock);
+            if flying { conduct.footing(Some(false), [0., 14., 0.], clock); }
+            let hit = || PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false, hard_headed: false };
+            let health = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.health;
+            let before = [health(&instance, 0), health(&instance, 1)];
+            instance.damage_player(0, 1, Id::NULL, hit());
+            instance.damage_player(1, 0, Id::NULL, hit());
+            assert_eq!(health(&instance, 1) == before[1], refused, "{lock:?}, flying: {flying}");
+            assert!(health(&instance, 0) < before[0], "the player themself can be hit");
+            let counted = instance.members[0].member.gameplay.as_ref().unwrap().rejected_hits.get("noclip").copied();
+            assert_eq!(counted, flying.then_some(1), "both modes count the hit");
+        }
     }
 
     #[tokio::test]
@@ -7254,6 +7333,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_oversized_shot_stays_with_its_sender_while_the_fastest_shotgun_is_shown() {
+        let build = crate::build::season3();
+        let log = log("oversized-shot");
+        let armed = |conn: usize| {
+            let mut member = playing(conn, &log);
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.inventory.grant(build, LOCAL_PLAYER, player.loadout_contents.as_ref().unwrap(), &mut member.ids).unwrap();
+            member
+        };
+        let (first, _own) = channel(4096);
+        let (second, mut seen) = channel(4096);
+        let mut instance = instance(WorldKind::Practice, None, vec![Seat { member: armed(1), outgoing: first, slot: 0 },
+            Seat { member: armed(2), outgoing: second, slot: 1 }], &log);
+        instance.share();
+        // The captured shot with the member's own weapon and its one contact, 101 bytes at 86, repeated.
+        let body = crate::wire::Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
+        let raw = |id: Id| { let mut w = crate::wire::Writer::default(); w.raw_id(id); w.into_bytes() };
+        let captured = raw(input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions[0].item);
+        let own = raw(instance.members[0].member.inventory().unwrap().ammunition()[0].0);
+        let at = body.windows(captured.len()).position(|bytes| bytes == captured).unwrap();
+        let body = [&body[..at], &own, &body[at + captured.len()..]].concat();
+        let mut sequence = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().own.unwrap().sequence as u32;
+        // What the other player gets of a shot with that many contacts, `after` milliseconds after the last one.
+        let mut shown = |contacts: u32, after: u64| {
+            let mut w = crate::wire::Writer::default();
+            w.raw(&body[..3]); w.uint(sequence * 2 + 1); w.raw(&body[6..86]); w.uint(contacts);
+            for _ in 0..contacts { w.raw(&body[87..188]); }
+            w.raw(&body[188..]);
+            sequence += 1;
+            instance.members[0].member.started -= Duration::from_millis(after);
+            let frame = crate::wire::message(build.events.input_batch, &w.into_bytes());
+            let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
+            while seen.try_recv().is_ok() {}
+            instance.handle(Input::Client { conn: 1, event });
+            std::iter::from_fn(|| seen.try_recv().ok()).filter(|(name, _)| *name == "remote-input").map(|(_, frames)| frames.bytes.len()).sum::<usize>()
+        };
+        shown(1, 200); // Announces the weapon too.
+        let shot = shown(1, 200);
+        let refused = shown(4000, 200);
+        assert!(0 < refused && refused < shot, "the soldier still moves, without the shot");
+        assert_eq!(shown(1, 0), shot, "the refused shot costs nothing");
+        // Twelve pellets with five contacts each at twice the fastest shotgun's cadence, then two held up seconds of it.
+        assert!((0..100).all(|_| shown(60, 100) > shot));
+        shown(1, 1000);
+        assert!((0..15).all(|_| shown(60, 0) > shot));
+    }
+
+    #[tokio::test]
     async fn playing_members_see_each_other_and_receive_each_others_input() {
         let log = log("remote");
         let (first, mut first_queue) = channel(64);
@@ -7588,6 +7715,35 @@ mod tests {
             assert_eq!(alive, !hits, "fired {fired} ms after the death, bot {bot}");
             assert_eq!(instance.members[0].member.stats.kills, i32::from(hits), "the dead shooter gets the kill");
         }
+    }
+
+    /// A modified client aims beside a soldier and reports the hit as a headshot.
+    #[tokio::test]
+    #[ignore = "open gap: the reported body part is not checked against the impact"]
+    async fn a_reported_headshot_beside_the_soldier_deals_no_damage() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        let mut damage = Vec::new();
+        for beside in [1., 2., 3., 3.5, 5.] {
+            let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 8.)], 0);
+            instance.share();
+            let entity = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
+            let at = |index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.position.position;
+            let (feet, target) = (at(0), at(1));
+            let (forward, length) = ([target[0] - feet[0], target[2] - feet[2]], distance(feet, target));
+            let origin = [feet[0], feet[1] + 1.2, feet[2]];
+            let impact = [target[0] - forward[1] / length * beside, target[1] + 1.2, target[2] + forward[0] / length * beside];
+            let mut action = input::decode(build, &crate::wire::Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body, LOCAL_PLAYER, None)
+                .unwrap().weapon_actions.remove(0);
+            let part = Some(super::super::damage_feedback::body_part(crate::content::TargetPart::Head));
+            action.rays = vec![super::super::actions::ProjectileRay { origin: Some(origin), end: impact, agents: vec![entity],
+                shot: Some((2, 0)), hits: vec![super::super::actions::ProjectileHit { entity, position: impact, part, impact }] }];
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None, held: 0 };
+            let before = instance.members[1].member.health();
+            instance.damage_players(0, &shot);
+            damage.push((beside, before - instance.members[1].member.health()));
+        }
+        assert!(damage.iter().all(|&(_, damage)| damage == 0), "(metres beside, damage): {damage:?}");
     }
 
     #[tokio::test]

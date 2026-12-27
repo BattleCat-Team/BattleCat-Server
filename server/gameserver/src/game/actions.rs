@@ -309,6 +309,9 @@ pub struct Echo {
 }
 
 impl Echo {
+    /// What the action costs to pass on.
+    pub fn size(&self) -> usize { self.fields.len() }
+
     /// Requests may carry an uninitialized base clock. The server stamps accepted
     /// actions with simulation time instead of replaying those arbitrary memory bits.
     pub fn at_clock(mut self, clock: u64) -> Self {

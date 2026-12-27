@@ -85,7 +85,9 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   if (!["off", "rabbidhunt", "ready"].includes(zombieHorde)) throw new Error("ZombieHorde must be 'Off', 'RabbidHunt' or 'Ready'");
   const hitChecks = String(value("HitChecks", "XD_GAMESERVER_HIT_CHECKS", "Block")).toLowerCase();
   if (!["block", "log"].includes(hitChecks)) throw new Error("HitChecks must be 'Block' or 'Log'");
-  const antiCheat = Object.freeze({ hitChecks });
+  const noclipLock = String(value("NoclipLock", "XD_GAMESERVER_NOCLIP_LOCK", "Log")).toLowerCase();
+  if (!["block", "log"].includes(noclipLock)) throw new Error("NoclipLock must be 'Block' or 'Log'");
+  const antiCheat = Object.freeze({ hitChecks, noclipLock });
   // Each build's listener: <Name>Port in server.ini, otherwise the profile's default port.
   const gamePorts = Object.freeze(Object.fromEntries(BUILDS.map(build => [build.name,
     port(build.name[0].toUpperCase() + build.name.slice(1) + "Port", `XD_GAMESERVER_${build.name.toUpperCase()}_PORT`, build.defaultPort)])));
@@ -474,6 +476,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_GAMESERVER_MAX_WORLDS: String(settings.worlds.maxWorlds),
     XD_GAMESERVER_TICK_RATE: String(settings.worlds.tickRate),
     XD_GAMESERVER_HIT_CHECKS: settings.antiCheat.hitChecks,
+    XD_GAMESERVER_NOCLIP_LOCK: settings.antiCheat.noclipLock,
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
     LOG_LEVEL: backend.logLevel,
     LOG_REQUEST_BODIES: String(backend.logRequestBodies),

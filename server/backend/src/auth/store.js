@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 14) throw new Error("The account database was created by a newer server version");
+    if (version > 15) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -230,6 +230,16 @@ export function openAccountStore(directory) {
         db.exec("ALTER TABLE accounts ADD COLUMN central_banned INTEGER NOT NULL DEFAULT 0 CHECK (central_banned IN (0, 1));");
       }
       db.exec("PRAGMA user_version = 14;");
+    }
+    if (version < 15) {
+      db.exec(`CREATE TABLE IF NOT EXISTS player_flags (
+          account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          match_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          details TEXT NOT NULL,
+          PRIMARY KEY (account_id, match_id)
+        ) STRICT;
+        PRAGMA user_version = 15;`);
     }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
@@ -506,7 +516,13 @@ export function openAccountStore(directory) {
         .run(id, profileId).changes !== 0,
       setAttachmentsUnlocked: (accountId, unlocked) =>
         db.prepare("UPDATE accounts SET attachments_unlocked = ? WHERE id = ?").run(unlocked ? 1 : 0, accountId).changes !== 0,
-      listAccounts: () => db.prepare(`SELECT a.id, a.username, a.kind, a.banned, a.central_banned, a.attachments_unlocked, l.discord_id
+      addPlayerFlags: (accountId, matchId, now, details) =>
+        db.prepare("INSERT OR REPLACE INTO player_flags (account_id, match_id, created_at, details) VALUES (?, ?, ?, ?)")
+          .run(accountId, matchId, now, details),
+      playerFlags: accountId => db.prepare(`SELECT match_id, created_at, details FROM player_flags
+        WHERE account_id = ? ORDER BY created_at DESC LIMIT 20`).all(accountId),
+      listAccounts: () => db.prepare(`SELECT a.id, a.username, a.kind, a.banned, a.central_banned, a.attachments_unlocked, l.discord_id,
+          (SELECT COUNT(*) FROM player_flags f WHERE f.account_id = a.id) AS flagged_matches
         FROM accounts a LEFT JOIN discord_links l ON l.account_id = a.id ORDER BY a.username_key`).all(),
       inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
       boosters(profileId) {

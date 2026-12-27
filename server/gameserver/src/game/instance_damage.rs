@@ -170,7 +170,20 @@ impl Instance {
         self.damage_player_kind(shooter, victim, weapon, hit, DamageKind::Standard);
     }
 
+    /// Whether `shooter`'s damage is refused because they lately moved as only a noclip can. Log mode only records it.
+    fn noclip_refuses(&mut self, shooter: usize, victim: usize) -> bool {
+        let blocked = self.instances.noclip_lock == HitChecks::Block;
+        let victim = self.members[victim].member.conn();
+        let member = &mut self.members[shooter].member;
+        let (conn, clock) = (member.conn(), member.server_clock());
+        let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.conduct.locked(clock)) else { return false };
+        *gameplay.rejected_hits.entry("noclip").or_default() += 1;
+        self.log.event("noclip-damage", json!({"instance": self.id, "shooter": conn, "victim": victim, "blocked": blocked}));
+        blocked
+    }
+
     pub(super) fn damage_player_kind(&mut self, shooter: usize, victim: usize, weapon: Id, hit: PlayerHit, kind: DamageKind) {
+        if shooter != victim && self.noclip_refuses(shooter, victim) { return; }
         let burn = matches!(kind, DamageKind::Burn { .. });
         let wound = self.wound(shooter, victim, weapon, &hit, burn);
         if shooter == victim {
@@ -184,6 +197,10 @@ impl Instance {
         let kill = wound.killed.then(|| self.kill(shooter, victim, &hit, wound.position, burn));
         let member = &mut self.members[shooter].member;
         member.stats.damage += wound.health_lost;
+        if !burn && !hit.melee && matches!(crate::content::get().weapon_group(weapon),
+            Some(crate::content::WeaponGroup::AssaultRifle | crate::content::WeaponGroup::SubMachinegun | crate::content::WeaponGroup::LightMachinegun)) {
+            member.gameplay.as_mut().expect("a shooter plays").conduct.hit(hit.part == TargetPart::Head);
+        }
         for (stat, amount) in progression::damage_challenge_stats(weapon, hit.melee, wound.affected, wound.health_lost.max(0) as u32) {
             member.count_stat(stat, amount);
         }

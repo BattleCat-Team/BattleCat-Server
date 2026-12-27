@@ -37,7 +37,13 @@ pub struct Player {
     pub ping: u32,
     /// Shots, hits and moves the game server's checks refused.
     pub refused: u64,
+    /// What the anti-cheat noticed; older servers send none.
+    #[serde(default)]
+    pub flags: Vec<Flag>,
 }
+
+#[derive(Deserialize)]
+pub struct Flag { pub text: String }
 
 impl Player {
     fn ratio(&self) -> f32 { self.kills as f32 / self.deaths.max(1) as f32 }
@@ -46,9 +52,10 @@ impl Player {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Column { Kills, PlayerKills, Deaths, Assists, Ratio, Headshots, Damage, Score, Ping, Refused }
+pub enum Column { Kills, PlayerKills, Deaths, Assists, Ratio, Headshots, Damage, Score, Ping, Refused, Flags }
 
-const COLUMNS: [(Column, &str, &str); 10] = [
+const COLUMNS: [(Column, &str, &str); 11] = [
+    (Column::Flags, "Flags", "What the anti-cheat noticed. A reason to watch the player, not proof."),
     (Column::Kills, "Kills", "All kills, bots included."),
     (Column::PlayerKills, "vs players", "Kills of people, not bots."),
     (Column::Deaths, "Deaths", ""),
@@ -86,6 +93,7 @@ pub fn table<'a>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, 
         Column::Score => player.score as i64,
         Column::Ping => player.ping as i64,
         Column::Refused => player.refused as i64,
+        Column::Flags => player.flags.len() as i64,
     }));
     let mut pick = None;
     egui::Grid::new(id).striped(true).num_columns(COLUMNS.len() + 2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -129,8 +137,13 @@ pub fn table<'a>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, 
                     Column::Score => player.score.to_string(),
                     Column::Ping => player.ping.to_string(),
                     Column::Refused => player.refused.to_string(),
+                    Column::Flags => if player.flags.is_empty() { "-".to_owned() } else { player.flags.len().to_string() },
                 };
                 if player.bot { ui.weak(text); }
+                else if column == Column::Flags && !player.flags.is_empty() {
+                    let reasons = player.flags.iter().map(|flag| format!("• {}", flag.text)).collect::<Vec<_>>().join("\n");
+                    ui.colored_label(Color32::from_rgb(230, 90, 90), text).on_hover_text(reasons);
+                }
                 else if column == Column::Refused && player.refused > 0 { ui.colored_label(FLAGGED, text); }
                 else { ui.label(text); }
             }

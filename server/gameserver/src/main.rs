@@ -55,6 +55,7 @@ impl Server {
     fn new(config: Config, matchmaking_key: Option<[u8; 32]>, max_worlds: usize, backend: backend::Backend, proxy: proxy::Proxy, log: EventLog,
         listeners: Vec<(&'static build::Build, SocketAddr)>) -> Arc<Self> {
         let instances = Arc::new(game::instance::Instances::new(max_worlds, config.tick_rate, config.hit_checks)
+            .with_noclip_lock(config.noclip_lock)
             .with_bots(config.bots)
             .with_bot_xp_multiplier(config.bot_xp_multiplier)
             .with_collision_improvements(config.collision_improvements)

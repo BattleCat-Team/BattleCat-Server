@@ -277,6 +277,9 @@ pub struct AntiCheatReport {
     pub shots_over_cadence: u64,
     pub implausible_moves: u64,
     pub rejected_hits: std::collections::BTreeMap<String, u64>,
+    pub kills: i32,
+    pub deaths: i32,
+    pub flags: Vec<crate::game::Flag>,
 }
 
 /// The career totals of a match the player left before its end.

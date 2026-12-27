@@ -113,6 +113,17 @@ test("a banned player is listed as banned until unbanned", (t) => {
   assert.throws(() => inventory.ban("nobody", true), /no player/u);
 });
 
+test("flagged matches stay with the player and count once each", (t) => {
+  const { auth, profile } = fixture(t);
+  const inventory = createInventory(auth, { unlocks: [] });
+  const report = { kills: 20, deaths: 3, flags: [{ kind: "spinning", text: "spun" }] };
+  auth.addPlayerFlags(profile, "match", report);
+  auth.addPlayerFlags(profile, "match", { ...report, kills: 25 });
+  assert.equal(inventory.players().find((player) => player.id === profile).flaggedMatches, 1);
+  const [flagged] = auth.playerFlags(profile);
+  assert.deepEqual([flagged.matchId, flagged.kills, flagged.flags], ["match", 25, report.flags]);
+});
+
 test("the UbiServices inventory lists the player's owned items", (t) => {
   const { auth, profile } = fixture(t);
   const inventory = createInventory(auth, { unlocks: ["Badges"] });

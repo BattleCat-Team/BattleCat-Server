@@ -51,6 +51,7 @@ enum PlayerFilter {
     All,
     Online,
     Banned,
+    Flagged,
 }
 
 /// A season's data pack as the Data packs page shows it.
@@ -194,6 +195,8 @@ pub struct App {
     players: Result<Vec<Value>, String>,
     player: Option<String>,
     summary: Vec<Value>,
+    /// The chosen player's flagged matches.
+    flags: Vec<Value>,
     players_polled: Option<Instant>,
     player_search: String,
     player_filter: PlayerFilter,
@@ -278,6 +281,7 @@ impl App {
             players: Ok(Vec::new()),
             player: None,
             summary: Vec::new(),
+            flags: Vec::new(),
             players_polled: None,
             player_search: String::new(),
             player_filter: PlayerFilter::All,
@@ -495,6 +499,7 @@ impl App {
             self.admin.send_backend(Purpose::Players, "players");
             if let Some(id) = &self.player {
                 self.admin.send_backend(Purpose::Summary(id.clone()), &format!("summary {id}"));
+                self.admin.send_backend(Purpose::Flags(id.clone()), &format!("flags {id}"));
             }
         }
         if self.polls != 0 || self.polled.is_some_and(|polled| polled.elapsed() < POLL) {
@@ -567,6 +572,10 @@ impl App {
                 Purpose::Players => {
                     self.players = answer.result.map(|value| value.as_array().cloned().unwrap_or_default());
                 }
+                // Older servers do not know the command.
+                Purpose::Flags(id) => if self.player.as_ref() == Some(&id) {
+                    self.flags = answer.result.ok().and_then(|value| value.as_array().cloned()).unwrap_or_default();
+                },
                 Purpose::Summary(id) => {
                     if self.player.as_ref() == Some(&id) {
                         self.summary = answer.result.ok().and_then(|value| value.as_array().cloned()).unwrap_or_default();
@@ -1681,6 +1690,7 @@ impl App {
     fn show_player(&mut self, profile: String) {
         self.player = Some(profile);
         self.summary.clear();
+        self.flags.clear();
         self.players_polled = None;
         self.confirm_player = None;
     }
@@ -1715,6 +1725,8 @@ impl App {
         let total_players = players.len();
         let online_count = players.iter().filter(|p| p["id"].as_str().is_some_and(|id| online_world.contains_key(id))).count();
         let banned_count = players.iter().filter(|p| p["banned"].as_bool() == Some(true)).count();
+        let flagged = |player: &Value| player["flaggedMatches"].as_u64().unwrap_or(0) > 0 && player["banned"].as_bool() != Some(true);
+        let flagged_count = players.iter().filter(|player| flagged(player)).count();
 
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.player_search)
@@ -1727,6 +1739,8 @@ impl App {
             ui.selectable_value(&mut self.player_filter, PlayerFilter::All, format!("All ({total_players})"));
             ui.selectable_value(&mut self.player_filter, PlayerFilter::Online, format!("Online ({online_count})"));
             ui.selectable_value(&mut self.player_filter, PlayerFilter::Banned, format!("Banned ({banned_count})"));
+            ui.selectable_value(&mut self.player_filter, PlayerFilter::Flagged, format!("Flagged ({flagged_count})"))
+                .on_hover_text("Players with a match the anti-cheat flagged, and who are not banned.");
         });
         ui.add_space(6.0);
 
@@ -1740,6 +1754,7 @@ impl App {
                 PlayerFilter::All => true,
                 PlayerFilter::Online => world.is_some(),
                 PlayerFilter::Banned => banned,
+                PlayerFilter::Flagged => flagged(p),
             };
             if !filter_ok { return None; }
             if !found_by(p, &query) { return None; }
@@ -1838,6 +1853,12 @@ impl App {
                                 ui.ctx().copy_text(discord.clone());
                             }
                         });
+                    }
+                    for entry in &self.flags {
+                        let time = entry["createdAt"].as_u64().unwrap_or(0);
+                        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after 1970").as_secs().saturating_sub(time);
+                        ui.colored_label(RED, format!("Flagged {} ago ({} kills, {} deaths)", duration(since), entry["kills"], entry["deaths"]));
+                        for flag in entry["flags"].as_array().into_iter().flatten() { ui.label(format!("    {}", flag["text"].as_str().unwrap_or(""))); }
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new("Checked categories are in this player's inventory. Changes apply at the next join.").weak());

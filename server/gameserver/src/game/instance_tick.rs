@@ -3,6 +3,11 @@ use super::*;
 use super::super::{JoinSelection, match_info::{EliminationNotice, GameModeState}, player::Phase};
 use crate::backend::Backend;
 
+/// How far below the feet the ground may be: more than a jump's height.
+const FOOTING_REACH: f32 = 2.;
+/// Walls are looked for at this height, above steps and what players climb over.
+const CHEST: f32 = 1.;
+
 /// Uses up the member's boosters; true when one ran out.
 fn use_boosters(member: &mut Member, now: Instant) -> bool {
     let elapsed_ms = member.last_booster_tick.replace(now).map_or(0, |last| now.saturating_duration_since(last).as_millis() as u64);
@@ -23,16 +28,7 @@ fn save_left_match(member: &mut Member, backend: Backend, log: &EventLog) {
     let weapon_deltas: Vec<(Id, u32)> = member.match_weapon_xp.iter().filter(|&(_, &xp)| xp > 0).map(|(&id, &xp)| (id, xp)).collect();
     let character_deltas = std::mem::take(&mut member.match_character_xp);
     let (playtime_seconds, faction_playtime) = member.playtime();
-    let anticheat = member.gameplay.as_ref().and_then(|gp| {
-        let flagged = gp.rejected_shots > 0 || gp.implausible_moves > 0 || !gp.rejected_hits.is_empty();
-        flagged.then(|| crate::backend::AntiCheatReport {
-            match_id: member.match_plan().map(|plan| plan.id.to_guid()).unwrap_or_default(),
-            username: member.admission.player.name.clone(),
-            shots_over_cadence: gp.rejected_shots,
-            implausible_moves: gp.implausible_moves,
-            rejected_hits: gp.rejected_hits.iter().map(|(&k, &v)| (k.to_owned(), v)).collect(),
-        })
-    });
+    let anticheat = anticheat_report(member);
     let stat_deltas = super::super::progression::match_badge_deltas(&member.stats, member.match_badge_stats.iter().chain(member.badges.counts()));
     let stat_bests = member.badges.bests().clone();
     let counted = !stat_deltas.is_empty() || !stat_bests.is_empty();
@@ -79,6 +75,7 @@ impl Instance {
         self.ads_interceptions();
         self.share_abilities();
         self.tick_members();
+        self.check_footing();
         // Bots play only with players (unless running headless in the match simulator).
         if !self.instances.headless && self.members.iter().all(|seat| seat.member.brain.is_some()) { self.members.clear(); }
         self.refill_bots(crate::game::time::now());
@@ -159,11 +156,46 @@ impl Instance {
             if is_match && is_player && !member.match_persisted && let Some(backend) = self.instances.backend.clone() {
                 save_left_match(member, backend, log);
             }
+            log_conduct(member, log);
             left.push((member.conn(), departure(member)));
             false
         });
         for (conn, departed) in left {
             self.forget(conn, departed);
+        }
+    }
+
+    /// Notes whether the living players of a running match have ground below them and went through walls.
+    /// What only a noclip can do locks their damage.
+    fn check_footing(&mut self) {
+        let live = self.is_live(crate::game::time::now());
+        let opened = self.opened_checkpoints();
+        for member in self.members.iter_mut().map(|seat| &mut seat.member).filter(|member| member.brain.is_none()) {
+            let clock = member.server_clock();
+            let (build, Some(plan)) = (member.build, member.match_plan()) else { continue };
+            let conn = member.conn();
+            let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            let at = gameplay.player.position.position;
+            let step = gameplay.conduct.step_from(at);
+            let footing_due = gameplay.conduct.footing_due(clock);
+            if step.is_none() && !footing_due { continue; }
+            let collision = (live && gameplay.spawned() && gameplay.player.alive()).then(|| collision::for_map(build, plan.map, opened)).flatten();
+            let locked = gameplay.conduct.locked(clock);
+            let above = |feet: [f32; 3], height: f32| [feet[0], feet[1] + height, feet[2]];
+            if let Some(collision) = &collision && let Some(from) = step && collision.walled(above(from, CHEST), above(at, CHEST)) {
+                gameplay.conduct.crossed(at, clock);
+            }
+            if footing_due {
+                if let Some(collision) = &collision && let Some(from) = gameplay.conduct.stride_from(at) {
+                    gameplay.conduct.strode(collision.blocked(above(from, CHEST), above(at, CHEST), collision::Query::Shot));
+                }
+                let grounded = collision.map(|collision| collision.obstacle(above(at, 0.5), above(at, -FOOTING_REACH)).is_some());
+                gameplay.conduct.footing(grounded, at, clock);
+            }
+            if !locked && gameplay.conduct.locked(clock) {
+                self.log.event("noclip-lock", json!({"instance": self.id, "conn": conn, "player": member.admission.player.name,
+                    "map": plan.map.key, "position": at, "evidence": gameplay.conduct.lock_evidence()}));
+            }
         }
     }
 

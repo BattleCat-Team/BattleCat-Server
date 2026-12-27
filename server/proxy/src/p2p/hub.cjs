@@ -23,6 +23,7 @@ const NATS = ["open", "cone", "unknown", "symmetric", "blocked"];
 /// Rules every world follows, whoever hosts it: the server.ini settings a game server reads at its start.
 const RULES = ["XD_GAMESERVER_MAP", "XD_GAMESERVER_WORLD", "XD_GAMESERVER_RUNTIME_DELAY_MS", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES",
   "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "XD_GAMESERVER_TICK_RATE", "XD_GAMESERVER_HIT_CHECKS",
+  "XD_GAMESERVER_NOCLIP_LOCK",
   "XD_MATCH_BOTS", "XD_MATCH_BOT_XP_MULTIPLIER", "XD_COLLISION_IMPROVEMENTS", "XD_LAG_COMPENSATION", "XD_NETCODE_DEBUG"];
 
 const port = value => Number.isInteger(value) && value > 0 && value < 65536;

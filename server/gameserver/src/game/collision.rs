@@ -506,6 +506,13 @@ impl Collision {
         false
     }
 
+    /// Whether a solid wall lies between `from` and `to` that no soldier gets through. What stops only sight or only
+    /// rounds does not count (cloth, a spawn area's barrier), nor do panes, whose glass may be gone, and doors.
+    pub fn walled(&self, from: Vec3, to: Vec3) -> bool {
+        let open = Self { opened: u8::MAX, spawns: u8::MAX, ..self.clone() };
+        open.blocked_beyond_panes(from, to, Query::Sight) && open.blocked_beyond_panes(from, to, Query::Shot)
+    }
+
     /// `blocked`, except that panes do not count: slabs thinner than `PANE` that the segment enters and leaves.
     /// The bake keeps glass as solid cover, which clients see and shoot through (Skell Complex's windows are
     /// 6 cm slabs); sight and hit checks must agree with them, while thrown devices still bounce off glass.
@@ -1008,6 +1015,10 @@ mod tests {
         }
         for (y, z) in [(1., 1.1), (1., -1.1), (3.1, 0.), (4.5, 4.5), (1., -4.)] {
             assert!(!through(&view(2), y, z, Query::Sight), "the wall around it stays at {y}, {z}");
+        }
+        for spawns in 0..=2 {
+            assert!(!view(spawns).walled([0., 1., 0.], [4., 1., 0.]), "a soldier walks out of their spawn");
+            assert!(view(spawns).walled([0., 1., -4.], [4., 1., -4.]));
         }
     }
 

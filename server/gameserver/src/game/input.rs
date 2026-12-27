@@ -413,6 +413,15 @@ impl Relayed {
         record.head[0] |= native::ACTIONS;
     }
 
+    /// Leaves out the actions `fits` refuses by their size; how many those were.
+    pub fn limit_actions(&mut self, mut fits: impl FnMut(usize) -> bool) -> usize {
+        let mut refused = 0;
+        for actions in self.records.iter_mut().filter_map(|record| record.actions.as_mut()) {
+            actions.retain(|(_, echo)| { let fits = fits(echo.size()); refused += usize::from(!fits); fits });
+        }
+        refused
+    }
+
     /// The batch as one receiver sees it; actions naming an ID without a counterpart there are left out.
     pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Relayed {
         let records = self.records.iter().map(|record| RelayedRecord {

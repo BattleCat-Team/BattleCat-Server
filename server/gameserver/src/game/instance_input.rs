@@ -77,7 +77,8 @@ impl Instance {
             if let Some((_, reply)) = &mut reply { reply.extend(frames); } else { reply = Some(("lobby-update", frames)); }
         }
         if let Some(reply) = reply && !self.members[index].send(reply, &self.log) {
-            let left = self.members.remove(index);
+            let mut left = self.members.remove(index);
+            log_conduct(&mut left.member, &self.log);
             self.forget(left.member.conn(), departure(&left.member));
             return;
         }

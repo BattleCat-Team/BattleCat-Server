@@ -34,6 +34,9 @@
     <Filter Include="src\game\bots\brain">
       <UniqueIdentifier>{72C750C3-459C-5EEF-9851-3F3C7364CA34}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\game\gameplay">
+      <UniqueIdentifier>{D568B118-E6F8-516A-A1F5-8E25A420F651}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\game\input">
       <UniqueIdentifier>{43E717BB-55C8-5EEE-A20B-0AB060A15E6C}</UniqueIdentifier>
     </Filter>
@@ -293,6 +296,9 @@
     <None Include="src\game\collision.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\conduct.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\connection.rs">
       <Filter>src\game</Filter>
     </None>
@@ -316,6 +322,9 @@
     </None>
     <None Include="src\game\gameplay.rs">
       <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\gameplay\attacks.rs">
+      <Filter>src\game\gameplay</Filter>
     </None>
     <None Include="src\game\hot_shot.rs">
       <Filter>src\game</Filter>

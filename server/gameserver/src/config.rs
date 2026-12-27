@@ -22,6 +22,7 @@ pub struct Config {
     /// World ticks per second.
     pub tick_rate: u32,
     pub hit_checks: HitChecks,
+    pub noclip_lock: HitChecks,
     /// Bots fill open match slots using this difficulty preset.
     pub bots: Option<crate::game::bots::Preset>,
     /// XP multiplier for kills/assists against bots (0.0 to 1.0); match/objective XP scales by bot ratio.
@@ -85,7 +86,8 @@ impl Config {
             trace: text("XD_GAMESERVER_TRACE"),
             practice: practice_settings(text)?,
             tick_rate: whole(text("XD_GAMESERVER_TICK_RATE").as_deref(), "XD_GAMESERVER_TICK_RATE", 1, 128)? as u32,
-            hit_checks: hit_checks(text("XD_GAMESERVER_HIT_CHECKS").as_deref())?,
+            hit_checks: block_or_log(text("XD_GAMESERVER_HIT_CHECKS").as_deref(), "XD_GAMESERVER_HIT_CHECKS")?,
+            noclip_lock: block_or_log(text("XD_GAMESERVER_NOCLIP_LOCK").as_deref(), "XD_GAMESERVER_NOCLIP_LOCK")?,
             bots: bots(text("XD_MATCH_BOTS").as_deref())?,
             bot_xp_multiplier: bot_xp_multiplier(text("XD_MATCH_BOT_XP_MULTIPLIER").as_deref())?,
             collision_improvements: bool_flag(text("XD_COLLISION_IMPROVEMENTS").as_deref(), "XD_COLLISION_IMPROVEMENTS", true)?,
@@ -102,11 +104,11 @@ fn whole(text: Option<&str>, name: &str, min: u64, max: u64) -> anyhow::Result<u
         .with_context(|| format!("{name} must be a whole number from {min} to {max}"))
 }
 
-fn hit_checks(text: Option<&str>) -> anyhow::Result<HitChecks> {
+fn block_or_log(text: Option<&str>, name: &str) -> anyhow::Result<HitChecks> {
     match text.map(str::to_ascii_lowercase).as_deref() {
         Some("block") => Ok(HitChecks::Block),
         Some("log") => Ok(HitChecks::Log),
-        _ => anyhow::bail!("XD_GAMESERVER_HIT_CHECKS must be Block or Log; start the server with Start-Server.bat"),
+        _ => anyhow::bail!("{name} must be Block or Log; start the server with Start-Server.bat"),
     }
 }
 
@@ -230,10 +232,10 @@ mod tests {
 
     #[test]
     fn hit_checks_block_or_only_log() {
-        assert_eq!(super::hit_checks(Some("block")).unwrap(), crate::game::plausibility::HitChecks::Block);
-        assert_eq!(super::hit_checks(Some("Log")).unwrap(), crate::game::plausibility::HitChecks::Log);
+        assert_eq!(super::block_or_log(Some("block"), "CHECKS").unwrap(), crate::game::plausibility::HitChecks::Block);
+        assert_eq!(super::block_or_log(Some("Log"), "CHECKS").unwrap(), crate::game::plausibility::HitChecks::Log);
         for value in [None, Some(""), Some("off")] {
-            assert!(super::hit_checks(value).is_err(), "{value:?}");
+            assert!(super::block_or_log(value, "CHECKS").is_err(), "{value:?}");
         }
     }
 

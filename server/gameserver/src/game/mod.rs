@@ -7,6 +7,8 @@ pub mod bots;
 mod agent_state;
 pub mod admin;
 mod clock;
+mod conduct;
+pub use conduct::Flag;
 mod cutscene;
 pub mod collision;
 pub mod connection;
@@ -189,6 +191,7 @@ pub struct Member {
     packets: bool,
     /// Actions of this player that arrived after newer movement; they go with the next records other players get.
     late_actions: Vec<(u16, actions::Echo)>,
+    relay_budget: plausibility::RelayBudget,
     /// Per-window netcode telemetry counters when `NetcodeDebug=true`.
     netcode: plausibility::NetcodeStats,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
@@ -318,7 +321,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
+            latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), relay_budget: plausibility::RelayBudget::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,

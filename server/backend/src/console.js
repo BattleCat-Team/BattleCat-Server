@@ -37,6 +37,7 @@ const HELP = [
   "grant-prestige-xp <profile> <amount>: grants PrestigeXP while on an active Prestige track",
   "xp-events [<weapon> <player> <character>]: gets or sets live 2x XP event toggles (true/false)",
   "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|rewards|last_match>: resets progression individually or all at once; rewards also takes back what the track gave; all, badges and challenges relock unearned challenge rewards",
+  "flags <profile>: the player's latest matches that the anti-cheat flagged, and why",
   "anticheat-report <profile> <JSON>: records anti-cheat telemetry locally and forwards to Central when federated",
   "node-create <name> [optionsJson]: (central) creates an interconnected node and prints its one-time NodeKey",
   "node-update <nodeId> <optionsJson>: (central) updates a node's sync permissions (allowProgression, allowPlaylists, allowFriends, maxXpMultiplier)",
@@ -100,6 +101,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     },
     help: () => HELP,
     players: () => inventory.players(),
+    flags: (profile) => auth.playerFlags(profile),
     "max-players": (next) => {
       if (!queueService) throw new Error("Queue service not available");
       return next === undefined ? queueService.stats() : queueService.setLimit(next);
@@ -262,6 +264,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
       const account = auth.findAccount(profile);
       const report = { ...parsed, profileId: profile, username: parsed.username || account?.username || "" };
       logger?.warn?.("anticheat.report", report);
+      if (account && report.flags?.length) auth.addPlayerFlags(profile, report.matchId, { kills: report.kills, deaths: report.deaths, flags: report.flags });
       if (federationStore) {
         return federationStore.recordAntiCheatReport("central", config.serverName ?? "BattleCat", report);
       }
