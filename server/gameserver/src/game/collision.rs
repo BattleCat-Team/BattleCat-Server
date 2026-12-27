@@ -312,8 +312,10 @@ impl Bounds {
     }
 
     fn merge(&mut self, other: &Bounds) {
-        self.grow(other.min);
-        self.grow(other.max);
+        for axis in 0..3 {
+            self.min[axis] = self.min[axis].min(other.min[axis]);
+            self.max[axis] = self.max[axis].max(other.max[axis]);
+        }
     }
 
     fn area(&self) -> f32 {
@@ -876,6 +878,13 @@ fn build(triangles: &mut [Triangle], start: usize, end: usize, level: usize, nod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merging_an_empty_box_changes_nothing() {
+        let mut bounds = Bounds { min: [1., 2., 3.], max: [4., 5., 6.] };
+        bounds.merge(&Bounds::EMPTY);
+        assert_eq!((bounds.min, bounds.max), ([1., 2., 3.], [4., 5., 6.]));
+    }
 
     #[test]
     #[ignore = "requires the installed data packs"]

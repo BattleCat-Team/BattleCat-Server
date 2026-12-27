@@ -2,21 +2,17 @@
 
 ## Gameserver Benchmark Results (30 Hz Tick Rate, 12-Bot Matches)
 
-Measured using `battlecat-gameserver simulate` (12 bots, 5 in-game minutes, 9,090 ticks per run) before and after BVH single-pass nearest-hit raycasting (`impact`/`obstacle`/`contact`), per-tick bot allocation hoisting, and thin-LTO:
+Measured on one core of a Ryzen 7 7800X3D with `battlecat-gameserver simulate <map> <mode> --build season3 --max-minutes 4` (12 medium bots, 7,272 ticks, median of three runs). Virtual CPUs are slower: repeat the command on the target host before sizing it.
 
-| Map / Mode | Metric | Baseline | Pass 1 (BVH + LTO) | Pass 2 (+ Bot Sight/Route) | Total Improvement |
+| Map / Mode | Mean tick | P95 tick | Longest tick | Bot `sight` | Bot `think` |
 | --- | --- | --- | --- | --- | --- |
-| Arena / Domination | Mean tick | 637 µs | 515 µs | **325 µs** | **-49.0%** |
-| Arena / Domination | P95 tick | 1,468 µs | 987 µs | **588 µs** | **-59.9%** |
-| Arena / Domination | Bot `sight` | 246 µs | 225 µs | **68 µs** | **-72.4%** |
-| Arena / Domination | Bot `think` | 145 µs | 91 µs | **81 µs** | **-44.1%** |
-| National Zoo / Escort | Mean tick | 757 µs | 633 µs | **388 µs** | **-48.7%** |
-| National Zoo / Escort | P95 tick | 1,920 µs | 1,626 µs | **985 µs** | **-48.7%** |
-| National Zoo / Escort | Bot `sight` | 314 µs | 317 µs | **87 µs** | **-72.3%** |
-| National Zoo / Escort | Bot `think` | 322 µs | 190 µs | **158 µs** | **-50.9%** |
+| Arena / Domination | 359 µs | 1,136 µs | 8.9 ms | 21 µs | 190 µs |
+| Razia's Realm / Occupy | 421 µs | 1,467 µs | 10.6 ms | 19 µs | 272 µs |
+| National Zoo / Escort | 487 µs | 815 µs | 88.6 ms | 16 µs | 335 µs |
 
+- **Long ticks on National Zoo / Escort**: one bot's route search over its large navigation mesh (about 66,000 triangles, Arena has 11,500) can take longer than a whole tick.
 - **Tick budget at 30 Hz**: `33,333 µs` (33.3 ms).
-- **Peak RSS (12-bot Arena Domination)**: `282.9 MB` (includes all navmeshes + 1 loaded map BVH).
+- **Peak RSS (12-bot Arena Domination)**: `334 MB` (includes all navmeshes + 1 loaded map BVH).
 - **Shared map memory**: Collision BVHs are loaded lazily once per map and shared across all matches via `Arc<Shape>`. Across all maps in a season, peak shared collision memory is ~1.5–2.5 GB; each active match adds ~2–4 MB.
 - **Bandwidth per player**: ~0.25 Mbps average (~15–25 KB/s down, ~5–10 KB/s up at 30 Hz).
 
