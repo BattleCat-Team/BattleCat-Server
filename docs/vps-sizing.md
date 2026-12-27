@@ -2,15 +2,15 @@
 
 ## Gameserver Benchmark Results (30 Hz Tick Rate, 12-Bot Matches)
 
-Measured on one core of a Ryzen 7 7800X3D with `battlecat-gameserver simulate <map> <mode> --build season3 --max-minutes 4` (12 medium bots, 7,272 ticks, median of three runs). Virtual CPUs are slower: repeat the command on the target host before sizing it.
+Measured on one core of a Ryzen 7 7800X3D with `battlecat-gameserver simulate <map> <mode> --build season3 --max-minutes 4` (12 medium bots, 7,272 ticks, median of at least three runs). Virtual CPUs are slower: repeat the command on the target host before sizing it.
 
 | Map / Mode | Mean tick | P95 tick | Longest tick | Bot `sight` | Bot `think` |
 | --- | --- | --- | --- | --- | --- |
-| Arena / Domination | 359 µs | 1,136 µs | 8.9 ms | 21 µs | 190 µs |
-| Razia's Realm / Occupy | 421 µs | 1,467 µs | 10.6 ms | 19 µs | 272 µs |
-| National Zoo / Escort | 487 µs | 815 µs | 88.6 ms | 16 µs | 335 µs |
+| Arena / Domination | 331 µs | 890 µs | 4.8 ms | 20 µs | 168 µs |
+| Razia's Realm / Occupy | 422 µs | 1,424 µs | 4.7 ms | 18 µs | 264 µs |
+| National Zoo / Escort | 408 µs | 750 µs | 29.0 ms | 16 µs | 269 µs |
 
-- **Long ticks on National Zoo / Escort**: one bot's route search over its large navigation mesh (about 66,000 triangles, Arena has 11,500) can take longer than a whole tick.
+- **Long ticks on National Zoo / Escort**: a few times per match the bots' reachable goals are recomputed over its large navigation mesh (about 26 ms); one failed route search there takes about 10 ms.
 - **Tick budget at 30 Hz**: `33,333 µs` (33.3 ms).
 - **Peak RSS (12-bot Arena Domination)**: `334 MB` (includes all navmeshes + 1 loaded map BVH).
 - **Shared map memory**: Collision BVHs are loaded lazily once per map and shared across all matches via `Arc<Shape>`. Across all maps in a season, peak shared collision memory is ~1.5–2.5 GB; each active match adds ~2–4 MB.

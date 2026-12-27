@@ -1839,7 +1839,11 @@ impl Brain {
         };
         let direct_length = route_length(from, &direct);
         let remaining = teammates.iter().filter(|a| a.staging.is_some()).count();
-        let flank = if teammates.iter().any(|a| a.staging.is_none()) && remaining < slots && direct_length >= 14. {
+        let reaches = |legs: &[Leg], end| legs.last().is_some_and(|leg| distance(leg.end(), end) <= 2.);
+        // The goal can lie just off the ground bots reach, where every search for it covers the whole map: a flank leads
+        // to where the direct way ends.
+        let end = direct.last().map_or(from, Leg::end);
+        let flank = if teammates.iter().any(|a| a.staging.is_none()) && remaining < slots && direct_length >= 14. && distance(end, goal) <= 2. {
             let back = flat_unit(sub(from, objective));
             let mut candidates: Vec<_> = roam.open_points().map(|index| roam.points[index]).filter(|&point| {
                 let away = sub(point, objective);
@@ -1851,9 +1855,9 @@ impl Brain {
             candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
             candidates.into_iter().take(6).find_map(|(_, point)| {
                 let path = roam.route(!self.blitz_shield, navigation, from, point);
-                let entry = roam.route(!self.blitz_shield, navigation, point, goal);
-                let reaches = |legs: &[Leg], end| legs.last().is_some_and(|leg| distance(leg.end(), end) <= 2.);
-                (reaches(&path, point) && reaches(&entry, goal)
+                if !reaches(&path, point) { return None; }
+                let entry = roam.route(!self.blitz_shield, navigation, point, end);
+                (reaches(&entry, goal)
                     && route_clearance(objective, from, &path) > 4.
                     && route_length(from, &path) + route_length(point, &entry) <= direct_length * 1.65 + 12.)
                     .then_some((point, path))
