@@ -3032,7 +3032,10 @@ impl Instance {
             let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else {
                 if member.conn() == victim_conn {
                     let clock = member.server_clock() as i64;
-                    let killed = super::damage_feedback::KillSync { victim: LOCAL_PLAYER, attacker: Id::NULL, weapon, clock, position }.message(member.build, &mut member.ids);
+                    let mut killed = super::damage_feedback::KillSync { victim: LOCAL_PLAYER, attacker: Id::NULL, weapon, clock, position }.message(member.build, &mut member.ids);
+                    if member.gameplay.as_ref().is_some_and(|gameplay| gameplay.plan.is_some() && gameplay.spawned()) {
+                        killed.extend(super::events::finish_spawn_loading(member.build, LOCAL_PLAYER, &member.ids));
+                    }
                     seat.send(("player-killed", killed), log);
                 }
                 continue;
@@ -3043,7 +3046,14 @@ impl Instance {
             // Send `KillSync` (mask 0x14: death-info group + health 0) to every playing member including
             // the victim so the victim's own `AgentKilledListener` scripts (e.g. Revved Reload) fire on death.
             let clock = member.server_clock() as i64;
-            let killed = super::damage_feedback::KillSync { victim, attacker, weapon, clock, position }.message(member.build, &mut member.ids);
+            let mut killed = super::damage_feedback::KillSync { victim, attacker, weapon, clock, position }.message(member.build, &mut member.ids);
+            // `KillSync` -> `RClient_Agent::OnKillerChanged` calls `SetStreamHintPoint(slot=2)` which turns
+            // global loading mode on and drops the death spot to low LOD until respawn; clear it immediately.
+            if member.conn() == victim_conn
+                && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.plan.is_some() && gameplay.spawned())
+            {
+                killed.extend(super::events::finish_spawn_loading(member.build, LOCAL_PLAYER, &member.ids));
+            }
             seat.send(("player-death", frames), log);
             seat.send(("player-killed", killed), log);
         }

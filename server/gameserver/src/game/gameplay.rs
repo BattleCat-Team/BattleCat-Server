@@ -899,8 +899,11 @@ impl Gameplay {
             player.position_correction = Some(self.spawn);
             self.initial_spawn = InitialSpawn::Placing;
             self.placing_since = Some(std::time::Instant::now());
-            let mut frames = events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids);
-            frames.extend(events::prestream_spawn(build, 0, player.position.position));
+            // Prestream before placement so `SetPositionAndHeading` clears `+0xC48` and lets the
+            // streaming wait turn loading mode back off during countdown (avoiding low LODs and
+            // loading-mode movement freezes before `InGame`).
+            let mut frames = events::prestream_spawn(build, 0, player.position.position);
+            frames.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids));
             return frames;
         }
         if !self.match_started || self.initial_spawn != InitialSpawn::Placed { return Vec::new(); }
