@@ -586,7 +586,7 @@ class ExtensionHub {
   }
 
   /// Returns candidate game servers (online workers + local main if dedicated is enabled) serving `build`.
-  candidates(build, fallbackEndpoint) {
+  candidates(build, fallbackEndpoint, seats = 1) {
     const list = [];
     if (this.state.hosting?.dedicated !== false && fallbackEndpoint) {
       list.push({
@@ -598,10 +598,12 @@ class ExtensionHub {
         maxWorlds: 256,
       });
     }
+    const maxPlayers = this.ext?.maxPlayers ?? 0;
     for (const worker of this.available()) {
       const port = worker.endpoints[build];
       if (!port) continue;
       if (worker.worlds >= worker.maxWorlds) continue;
+      if (maxPlayers > 0 && worker.players + seats > maxPlayers) continue;
       list.push({
         id: worker.id,
         region: worker.region,
@@ -691,7 +693,7 @@ class ExtensionHub {
 
   /// Picks the optimal extension VPS for a match lobby by minimizing average + worst-case player ping.
   chooseForLobby(members, build, fallbackEndpoint) {
-    const pool = this.candidates(build, fallbackEndpoint).filter((c) => this.canReach(members, c.id));
+    const pool = this.candidates(build, fallbackEndpoint, Math.max(1, members.length)).filter((c) => this.canReach(members, c.id));
     if (!pool.length) return { id: "local", region: this.localRegion, endpoint: fallbackEndpoint };
     // Honor a shared manual override if every member requested the same specific region/extension.
     const manual = members.map((m) => typeof m.manualRegion === "string" ? m.manualRegion.trim().toLowerCase() : "");

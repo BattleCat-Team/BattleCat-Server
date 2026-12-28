@@ -510,3 +510,24 @@ test("a Discord alert is sent again when Discord does not take it", async (t) =>
   assert.match(bodies[1].content, /us.*does not answer/u);
   assert.deepEqual(failures, [{ status: 500 }]);
 });
+
+test("XD_EXTENSIONS_MAX_PLAYERS routes new players and lobbies elsewhere once a worker reaches its cap", async (t) => {
+  const { hub, worker } = await outage(t);
+  hub.ext = { ...hub.ext, maxPlayers: 75 };
+  const us = await worker();
+  const naSession = { claims: { appBuildId: BUILD, pings: { local: 120, "na-east-1": 25 } } };
+  const twoNa = [
+    { authentication: "a", pings: { local: 120, "na-east-1": 25 }, region: "NA-East" },
+    { authentication: "b", pings: { local: 120, "na-east-1": 25 }, region: "NA-East" },
+  ];
+
+  // Under cap (74): single player fits on US, 2-player lobby would exceed 75 so it falls back to local.
+  await us.ping({ players: 74 });
+  assert.equal(hub.endpointForPlayer(naSession, LOCAL).worker, "na-east-1");
+  assert.equal(hub.chooseForLobby(twoNa, BUILD, LOCAL).id, "local");
+
+  // At cap (75): both single players and lobbies fall back to local.
+  await us.ping({ players: 75 });
+  assert.equal(hub.endpointForPlayer(naSession, LOCAL), LOCAL);
+  assert.equal(hub.chooseForLobby(twoNa, BUILD, LOCAL).id, "local");
+});
