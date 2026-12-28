@@ -207,6 +207,8 @@ pub struct App {
     /// Proxy ExtensionHub snapshot for regional VPS workers.
     extensions: Option<Result<Value, String>>,
     extensions_polled: Option<Instant>,
+    /// Draft live player cap text per worker ID (0 = unlimited).
+    worker_limits: std::collections::HashMap<String, String>,
     /// The players on extension VPS workers.
     worker_sessions: Vec<WorkerSession>,
     /// "reset" or "delete" of the shown player, awaiting confirmation.
@@ -290,6 +292,7 @@ impl App {
             session_grouped: true,
             extensions: None,
             extensions_polled: None,
+            worker_limits: std::collections::HashMap::new(),
             worker_sessions: Vec::new(),
             confirm_player: None,
             confirm_everyone: Vec::new(),
@@ -988,6 +991,7 @@ impl App {
                 let ping_port = worker["pingPort"].as_u64().unwrap_or(20001);
                 let version = worker["version"].as_str().unwrap_or("-");
                 let players = worker["players"].as_u64().unwrap_or(0);
+                let max_players = worker["maxPlayers"].as_u64().unwrap_or(0);
                 let worlds_now = worker["worlds"].as_u64().unwrap_or(0);
                 let max_worlds = worker["maxWorlds"].as_u64().unwrap_or(256).max(1);
                 let connected_at = worker["connectedAt"].as_u64().unwrap_or(0);
@@ -1016,21 +1020,38 @@ impl App {
                         ui.label(RichText::new("Endpoint").weak());
                         ui.label(RichText::new(format!("{addr}  (ping :{ping_port})")).monospace());
                         ui.label(RichText::new("Players").weak());
-                        ui.label(RichText::new(players.to_string()).strong());
+                        let players_text = if max_players > 0 {
+                            format!("{players} / {max_players}")
+                        } else {
+                            format!("{players} / unlimited")
+                        };
+                        ui.label(RichText::new(players_text).strong());
                         ui.end_row();
 
                         ui.label(RichText::new("Worlds").weak());
                         ui.horizontal(|ui| {
                             ui.add(egui::ProgressBar::new(load).desired_width(110.0).text(format!("{worlds_now} / {max_worlds}")));
                         });
-                        ui.label(RichText::new("Uptime / Heartbeat").weak());
-                        ui.label(format!("{}  ·  {}s ago", duration(uptime_s), heard_s));
+                        ui.label(RichText::new("Player cap (0 = none)").weak());
+                        ui.horizontal(|ui| {
+                            let draft = self.worker_limits.entry(id.to_owned()).or_insert_with(|| max_players.to_string());
+                            ui.add(egui::TextEdit::singleline(draft).desired_width(60.0));
+                            if ui.button("Set").clicked() {
+                                if let Ok(limit) = draft.trim().parse::<u32>() {
+                                    self.admin.send_proxy(
+                                        Purpose::Action(format!("Set player cap for {id} to {limit}")),
+                                        &format!("extension-limit {id} {limit}"),
+                                    );
+                                    self.admin.send_proxy(Purpose::Extensions, "extensions");
+                                }
+                            }
+                        });
                         ui.end_row();
 
                         ui.label(RichText::new("Builds").weak());
                         ui.label(if builds.is_empty() { "-".into() } else { builds.join(", ") });
-                        ui.label("");
-                        ui.label("");
+                        ui.label(RichText::new("Uptime / Heartbeat").weak());
+                        ui.label(format!("{}  ·  {}s ago", duration(uptime_s), heard_s));
                         ui.end_row();
                     });
                 });

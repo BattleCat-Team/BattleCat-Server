@@ -524,6 +524,20 @@ class ExtensionHub {
     return { id, drained };
   }
 
+  maxPlayersFor(id) {
+    const override = this.standing.get(id)?.maxPlayers;
+    return override !== undefined ? override : (this.ext?.maxPlayers ?? 0);
+  }
+
+  setMaxPlayers(name, maxPlayers) {
+    const id = name.toLowerCase();
+    if (!this.workers.has(id) && !this.standing.has(id)) throw Error("Unknown extension server");
+    if (!Number.isInteger(maxPlayers) || maxPlayers < 0 || maxPlayers > 100_000) throw Error("Max players must be 0..100000");
+    this.standingOf(id).maxPlayers = maxPlayers;
+    this.log("extension-max-players", { id, maxPlayers });
+    return { id, maxPlayers };
+  }
+
   /// Why a worker gets no new players, or "ready".
   status(worker) {
     const standing = this.standingOf(worker.id);
@@ -598,11 +612,11 @@ class ExtensionHub {
         maxWorlds: 256,
       });
     }
-    const maxPlayers = this.ext?.maxPlayers ?? 0;
     for (const worker of this.available()) {
       const port = worker.endpoints[build];
       if (!port) continue;
       if (worker.worlds >= worker.maxWorlds) continue;
+      const maxPlayers = this.maxPlayersFor(worker.id);
       if (maxPlayers > 0 && worker.players + seats > maxPlayers) continue;
       list.push({
         id: worker.id,
@@ -812,6 +826,7 @@ class ExtensionHub {
         worlds: w.worlds,
         maxWorlds: w.maxWorlds,
         players: w.players,
+        maxPlayers: this.maxPlayersFor(w.id),
         version: w.version,
         status: this.status(w),
         connectedAt: w.connectedAt,

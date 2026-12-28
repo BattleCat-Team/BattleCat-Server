@@ -530,4 +530,10 @@ test("XD_EXTENSIONS_MAX_PLAYERS routes new players and lobbies elsewhere once a 
   await us.ping({ players: 75 });
   assert.equal(hub.endpointForPlayer(naSession, LOCAL), LOCAL);
   assert.equal(hub.chooseForLobby(twoNa, BUILD, LOCAL).id, "local");
+
+  // Live override raises cap to 100 (or 0 = unlimited) without restart.
+  assert.deepEqual(hub.setMaxPlayers("na-east-1", 100), { id: "na-east-1", maxPlayers: 100 });
+  assert.equal(hub.snapshot().workers[0].maxPlayers, 100);
+  assert.equal(hub.endpointForPlayer(naSession, LOCAL).worker, "na-east-1");
+  assert.equal(hub.chooseForLobby(twoNa, BUILD, LOCAL).id, "na-east-1");
 });
