@@ -127,6 +127,9 @@
       "nativeType": 41
     }
   ],
+  "respawnPresets": {
+    "Small_DEF": {"sight": {"range": 80, "weight": -500, "coneRange": 20, "coneAngle": 90, "cone": [[0, -100], [10, -50], [20, 0]]}, "allyDeath": {"distance": 5, "ageMs": 2500, "weight": -10}, "sinceUsed": [[0, -15], [3, 0]], "ally": [[0, 50], [20, 50], [70, 0]], "enemy": [[0, -100], [20, -70], [50, 0]]}
+  },
   "maps": [
     {
       "key": "arena",
@@ -535,6 +538,9 @@
               }
             ]
           ]
+        },
+        "respawnSettings": {
+          "tdm": {"preset": "Small_DEF", "sectors": [[10, 2], [10, 2], [10, 2], [10, 2], [10, 2], [10, 2]]}
         }
       }
     },

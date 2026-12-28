@@ -110,6 +110,18 @@ impl Occupy {
         &self.data.hills[self.current].respawn_sectors
     }
 
+    /// The hills on the map and whether each is open: the current one, and the next once it is shown.
+    pub fn shown_hills(&self) -> Vec<([f32; 3], bool)> {
+        let spot = |index: usize| {
+            let hill = &self.data.hills[index];
+            let spot = volume_anchor(&hill.polygon, hill.floor, hill.height);
+            [spot[0], hill.floor, spot[1]]
+        };
+        let mut hills = vec![(spot(self.current), matches!(self.stage, Stage::Active { .. }))];
+        if matches!(self.stage, Stage::Active { previewing: true, .. }) { hills.push((spot((self.current + 1) % self.data.hills.len()), false)); }
+        hills
+    }
+
     /// Where bots attack and defend: the active hill (or the opening locked hill before it unlocks).
     pub fn objectives(&self) -> Vec<super::bots::Objective> {
         let hill = &self.data.hills[self.current];

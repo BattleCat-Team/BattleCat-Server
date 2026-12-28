@@ -599,7 +599,78 @@ pub struct MatchCatalog {
     pub random_vote_id: Id,
     pub modes: Vec<MatchMode>,
     pub maps: Vec<MatchMap>,
+    /// `pvpspawnsettings.juice`, by name.
+    pub respawn_presets: HashMap<String, RespawnPreset>,
     pub playlists: Vec<MatchPreset>,
+}
+
+/// Weights by distance in metres or by seconds.
+pub type Curve = Vec<(f32, f32)>;
+
+/// What makes a spawn point good or bad. The distances are to the nearest one of a kind.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RespawnPreset {
+    pub sight: Option<RespawnSight>,
+    pub ally_death: Option<RespawnAllyDeath>,
+    #[serde(default)]
+    pub since_used: Curve,
+    /// A soldier of either team.
+    #[serde(default)]
+    pub agent: Curve,
+    #[serde(default)]
+    pub ally: Curve,
+    #[serde(default)]
+    pub enemy: Curve,
+    #[serde(default)]
+    pub enemy_point: Curve,
+    #[serde(default)]
+    pub ally_point: Curve,
+    #[serde(default)]
+    pub neutral_point: Curve,
+    #[serde(default)]
+    pub active_hill: Curve,
+    #[serde(default)]
+    pub locked_hill: Curve,
+    /// A point below this weight is unsafe.
+    #[serde(default)]
+    pub safe_weight: f32,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RespawnSight {
+    /// How far an enemy who sees the point counts, whichever way they face.
+    pub range: f32,
+    pub weight: f32,
+    /// The cone an enemy faces: its length, full angle in degrees and weights by distance.
+    pub cone_range: f32,
+    pub cone_angle: f32,
+    pub cone: Curve,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RespawnAllyDeath {
+    pub distance: f32,
+    pub age_ms: u64,
+    pub weight: f32,
+}
+
+/// `PvPMapModeSettings` of a map and mode.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RespawnSettings {
+    pub preset: String,
+    /// In the order of the mode's respawn sectors.
+    pub sectors: Vec<SectorRule>,
+}
+
+/// How often a safe sector is chosen, and how many unsafe points it may have to count as one.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct SectorRule {
+    pub weight: usize,
+    pub unsafe_points: usize,
 }
 
 impl MatchCatalog {
@@ -950,6 +1021,9 @@ pub struct MapLoading {
     pub spawns: HashMap<String, [Vec<crate::content::Spawn>; 2]>,
     /// Per mode, the authored respawn sectors (BCSpawnPointSector type 3 and above) and their points.
     pub respawns: HashMap<String, Vec<Vec<crate::content::Spawn>>>,
+    /// How each mode chooses among them.
+    #[serde(default)]
+    pub respawn_settings: HashMap<String, RespawnSettings>,
     /// Every MVP stage's NPC portal (`MvpPosition`); the stages' sequence entities place the NPC. Carlyle's Lab
     /// and Skell City have none.
     #[serde(default)]
@@ -1610,6 +1684,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                             && hill.respawn_sectors.iter().all(|&index| index < sector_count)),
                         "invalid Occupy data for {} in {}", map.key, path.display());
                 }
+                anyhow::ensure!(loading.respawns.iter().all(|(mode, sectors)| loading.respawn_settings.get(mode).is_some_and(|settings|
+                    settings.sectors.len() == sectors.len() && build.matchmaking.respawn_presets.contains_key(&settings.preset))),
+                    "invalid respawn settings for {} in {}", map.key, path.display());
                 for (mode, teams) in &loading.spawns {
                     anyhow::ensure!(map.modes.contains(mode) && teams.iter().all(|team| team.len() == 6 && team.iter().all(|p|
                         p.position.iter().chain(std::iter::once(&p.angle)).all(|n| n.is_finite() && n.abs() < 100000.))),

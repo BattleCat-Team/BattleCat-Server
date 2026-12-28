@@ -41,6 +41,7 @@ mod practice_stations;
 mod practice_targets;
 pub mod recording;
 mod remote_player;
+mod respawn;
 mod talents;
 mod team;
 pub(crate) mod skills;

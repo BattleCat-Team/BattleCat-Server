@@ -452,6 +452,9 @@
     <None Include="src\game\remote_player.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\respawn.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\score_feedback.rs">
       <Filter>src\game</Filter>
     </None>

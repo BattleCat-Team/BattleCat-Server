@@ -23,7 +23,7 @@ use super::remote_player::Remote;
 use crate::content::TargetPart;
 use super::collision::{Collision, Query};
 use super::plausibility::{self, HitChecks, REWIND_LIMIT_MS, SHOOTER_WINDOW_MS};
-use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote_player, score_feedback, team};
+use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote_player, respawn, score_feedback, team};
 
 #[path = "instance_power_ups.rs"]
 mod instance_power_ups;
@@ -621,6 +621,8 @@ struct Instance {
     escort: Option<super::escort::Escort>,
     weapon_drops: super::weapon_drops::WeaponDrops,
     taping: taping::Taping,
+    /// When somebody last respawned at each point.
+    respawned_at: Vec<([f32; 3], Instant)>,
     tick: Duration,
     status: Arc<Mutex<Status>>,
     log: EventLog,
@@ -642,7 +644,7 @@ impl Instance {
             hot_shot: rules.and_then(|rules| {
                 Some(super::hot_shot::HotShot::new(rules.hot_shot.as_ref()?, &loading?.lums, &loading?.power_ups))
             }),
-            bomb: plan.as_ref().and_then(bomb::Play::new), weapon_drops: Default::default(), taping: Default::default(), tick, status, log, instances }
+            bomb: plan.as_ref().and_then(bomb::Play::new), weapon_drops: Default::default(), taping: Default::default(), respawned_at: Vec::new(), tick, status, log, instances }
     }
 
     /// The seat of the member with this connection.
@@ -3382,66 +3384,48 @@ impl Instance {
         }
     }
 
-    /// Scores every authored respawn candidate using the `pvpspawnsettings.juice` influencers:
-    /// enemy LOS (`-500`), enemy forward view cone (`-100..0`), enemy distance (`-150..-100..0`),
-    /// Domination flag ownership (`-80` enemy / `+80` ally / `+40` neutral), ally proximity (`+50..0`,
-    /// `-25` if `< 3 m`), and recent ally deaths (`-10` within `10 m` and `2.5 s`).
-    /// `CLOSE_ENEMY_PENALTY` adds to the enemy distance.
+    /// Chooses where a dead player returns, among the sectors its team may use now.
     fn choose_respawn(&mut self, index: usize) {
         let opened = self.opened_checkpoints();
         let member = &self.members[index].member;
         let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { return; };
         // One-life rounds only have initial sectors. The admin spawn uses the current round's spawn.
         if plan.rules.one_life() { return; }
-        let conn = member.conn();
-        let now = member.server_clock();
-        let collision = collision::for_map(member.build, plan.map, opened);
-        let enemies: Vec<([f32; 3], f32)> = self.members.iter()
-            .filter(|seat| seat.member.team.is_some_and(|other| other != team))
-            .filter_map(|seat| seat.member.gameplay.as_ref())
-            .filter(|gameplay| gameplay.player.alive())
-            .map(|gameplay| (gameplay.player.position.position, gameplay.player.position.angle))
-            .collect();
-        let allies: Vec<[f32; 3]> = self.members.iter()
-            .filter(|seat| seat.member.conn() != conn && seat.member.team == Some(team))
-            .filter_map(|seat| seat.member.gameplay.as_ref())
-            .filter(|gameplay| gameplay.player.alive())
-            .map(|gameplay| gameplay.player.position.position)
-            .collect();
-        let ally_deaths: Vec<[f32; 3]> = self.members.iter()
-            .filter(|seat| seat.member.team == Some(team))
-            .filter_map(|seat| seat.member.gameplay.as_ref())
-            .filter(|gameplay| gameplay.died_at.is_some_and(|at| now.saturating_sub(at) <= 2_500))
-            .map(|gameplay| gameplay.player.position.position)
-            .collect();
-        let capture_points = self.domination.as_ref().map(|dom| dom.capture_points()).unwrap_or_default();
+        let (conn, now) = (member.conn(), member.server_clock());
+        let settings = &plan.loading.respawn_settings[plan.mode.base()];
+        let preset = &member.build.matchmaking.respawn_presets[&settings.preset];
         // Zone Control and Escort respawn each team in its current phase's sector; Occupy restricts to the active hill's sectors.
         let sector = self.zone_control.as_ref().map(|zones| zones.respawn_sector(team))
             .or_else(|| self.escort.as_ref().map(|escort| escort.respawn_sector(team)));
-        let occupy_sectors: Vec<Vec<crate::content::Spawn>> = self.occupy.as_ref()
-            .map(|occupy| occupy.respawn_sectors().iter().filter_map(|&i| plan.respawns.get(i).cloned()).collect())
-            .unwrap_or_default();
-        let sectors = match sector {
-            Some(sector) => std::slice::from_ref(&plan.respawns[sector]),
-            None if !occupy_sectors.is_empty() => occupy_sectors.as_slice(),
-            None => plan.respawns,
-        };
-        let chosen = scored_respawn_point(
-            sectors,
-            &enemies,
-            &allies,
-            &ally_deaths,
-            &capture_points,
+        let eligible = sector.as_ref().map(std::slice::from_ref).or_else(|| self.occupy.as_ref().map(|occupy| occupy.respawn_sectors()))
+            .filter(|sectors| !sectors.is_empty());
+        let sectors: Vec<_> = plan.respawns.iter().zip(&settings.sectors).enumerate()
+            .filter(|(sector, _)| eligible.is_none_or(|eligible| eligible.contains(sector)))
+            .map(|(_, (points, &rule))| (&points[..], rule)).collect();
+
+        let collision = collision::for_map(member.build, plan.map, opened);
+        let sees = |from, to| collision.as_ref().is_some_and(|collision| in_sight(collision, from, to));
+        let team_of = |allied: bool| self.members.iter().filter(move |seat| seat.member.team.is_some_and(|other| (other == team) == allied))
+            .filter_map(|seat| Some((seat.member.conn(), seat.member.gameplay.as_ref()?)));
+        let scene = respawn::Scene {
             team,
-            collision.as_ref(),
-            random_index,
-        );
-        let nearest = enemies.iter().map(|&(at, _)| distance(at, chosen.position)).fold(f32::INFINITY, f32::min);
-        self.log.event("respawn-chosen", json!({"instance": self.id, "conn": conn, "position": chosen.position,
-            "nearestEnemy": nearest.is_finite().then_some(nearest),
-            "inSight": collision.as_ref().is_some_and(|collision| enemies.iter().any(|&(at, _)| distance(at, chosen.position) <= 90.
-                && in_sight(collision, at, chosen.position)))}));
-        self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(chosen);
+            enemies: team_of(false).filter(|(_, gameplay)| gameplay.player.alive())
+                .map(|(_, gameplay)| (gameplay.player.position.position, gameplay.player.position.angle)).collect(),
+            allies: team_of(true).filter(|&(other, gameplay)| other != conn && gameplay.player.alive())
+                .map(|(_, gameplay)| gameplay.player.position.position).collect(),
+            ally_deaths: team_of(true).filter_map(|(_, gameplay)| Some((gameplay.player.position.position, now.saturating_sub(gameplay.died_at?)))).collect(),
+            points: self.domination.as_ref().map(|dom| dom.capture_points()).unwrap_or_default(),
+            hills: self.occupy.as_ref().map(|occupy| occupy.shown_hills()).unwrap_or_default(),
+            sees: &sees,
+            since_used: &|at| self.respawned_at.iter().find(|(used, _)| *used == at).map(|(_, used)| crate::game::time::since(*used).as_secs_f32()),
+        };
+        let respawn::Choice { spawn, weight, safe } = respawn::choose(preset, &sectors, &scene, random_index);
+        let nearest = scene.enemies.iter().map(|&(at, _)| distance(at, spawn.position)).min_by(f32::total_cmp);
+        self.log.event("respawn-chosen", json!({"instance": self.id, "conn": conn, "position": spawn.position, "weight": weight, "safe": safe,
+            "nearestEnemy": nearest, "inSight": scene.enemies.iter().any(|&(at, _)| distance(at, spawn.position) <= 90. && sees(at, spawn.position))}));
+        self.respawned_at.retain(|(used, _)| *used != spawn.position);
+        self.respawned_at.push((spawn.position, crate::game::time::now()));
+        self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(spawn);
     }
 
     /// Dead match players respawn once the mode's respawn delay has passed if they asked during it,
@@ -4844,94 +4828,9 @@ impl Instance {
 
 }
 
-/// Piecewise linear interpolation on sorted `(x, y)` knots, clamped outside the endpoints.
-fn eval_curve(x: f32, knots: &[(f32, f32)]) -> f32 {
-    if x <= knots[0].0 { return knots[0].1; }
-    for pair in knots.windows(2) {
-        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
-        if x <= x1 {
-            let t = ((x - x0) / (x1 - x0).max(1e-4)).clamp(0., 1.);
-            return y0 + (y1 - y0) * t;
-        }
-    }
-    knots[knots.len() - 1].1
-}
-
 /// How often clients are sent the other players' party records: a party can form during the match, and the client
 /// builds a new record whenever its party changes.
 const PARTY_RECORD_INTERVAL_MS: u64 = 3_000;
-
-/// Extra cost of a respawn point near a living enemy, by distance (a server rule, not in the client data):
-/// within 20 m it outweighs one enemy's line of sight.
-const CLOSE_ENEMY_PENALTY: &[(f32, f32)] = &[(0., -2000.), (10., -1200.), (20., -600.), (30., 0.)];
-
-/// Weighted respawn point selection following `pvpspawnsettings.juice` (`Medium_DOM` profile).
-#[allow(clippy::too_many_arguments)]
-fn scored_respawn_point(
-    sectors: &[Vec<crate::content::Spawn>],
-    enemies: &[([f32; 3], f32)],
-    allies: &[[f32; 3]],
-    ally_deaths: &[[f32; 3]],
-    capture_points: &[([f32; 3], Option<team::Team>)],
-    team: team::Team,
-    collision: Option<&Collision>,
-    random: impl Fn(usize) -> usize,
-) -> crate::content::Spawn {
-    let mut best_score = f32::NEG_INFINITY;
-    let mut scored = Vec::new();
-    for sector in sectors {
-        for &spawn in sector {
-            let mut score = 0.0f32;
-            for &(enemy_pos, enemy_yaw) in enemies {
-                let d = distance(spawn.position, enemy_pos);
-                // `myDistanceToEnemy`: 0m -> -150, 28m -> -100, 70m -> 0
-                score += eval_curve(d, &[(0., -150.), (28., -100.), (70., 0.)]);
-                // Sight costs 500 at any range, so without this a hidden point beside an enemy beats a distant
-                // one with a thin sightline. Such points stay available when a sector has nothing better.
-                score += eval_curve(d, CLOSE_ENEMY_PENALTY);
-                // `myEnemyHasLOS`: raycast up to 90 m -> -500; forward 90° cone up to 28 m -> -100..0
-                if d <= 90.0 && collision.is_some_and(|c| in_sight(c, enemy_pos, spawn.position)) {
-                    score -= 500.0;
-                }
-                if d <= 28.0 && d > 1e-3 {
-                    let dx = spawn.position[0] - enemy_pos[0];
-                    let dz = spawn.position[2] - enemy_pos[2];
-                    let to_spawn = dx.atan2(dz);
-                    let mut diff = (to_spawn - enemy_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-                    if diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
-                    if diff.abs() <= std::f32::consts::FRAC_PI_4 {
-                        score += eval_curve(d, &[(0., -100.), (14., -50.), (28., 0.)]);
-                    }
-                }
-            }
-            for &ally_pos in allies {
-                let d = distance(spawn.position, ally_pos);
-                // `myDistanceToAlly`: avoid stacking < 3m (-25), prefer 4..28m (+50), taper to 0 at 80m.
-                score += eval_curve(d, &[(0., -25.), (3., -25.), (4., 50.), (28., 50.), (80., 0.)]);
-            }
-            for &death_pos in ally_deaths {
-                if distance(spawn.position, death_pos) <= 10.0 {
-                    score -= 10.0;
-                }
-            }
-            for &(spot, owner) in capture_points {
-                let d = distance(spawn.position, spot);
-                score += match owner {
-                    Some(o) if o == team => eval_curve(d, &[(0., 80.), (37.5, 80.), (75., 0.)]),
-                    Some(_) => eval_curve(d, &[(0., -80.), (37.5, -80.), (75., 0.)]),
-                    None => eval_curve(d, &[(0., 40.), (75., 0.)]),
-                };
-            }
-            if score > best_score { best_score = score; }
-            scored.push((spawn, score));
-        }
-    }
-    let top: Vec<crate::content::Spawn> = scored.into_iter()
-        .filter(|&(_, s)| s >= best_score - 8.0)
-        .map(|(spawn, _)| spawn)
-        .collect();
-    top[random(top.len())]
-}
 
 /// What the checks of a player's match refused or flagged, if anything.
 fn anticheat_report(member: &Member) -> Option<crate::backend::AntiCheatReport> {
@@ -8895,21 +8794,6 @@ mod tests {
             assert_eq!(stat(&instance, 0, challenge_stat::KILLS), 1);
             assert_eq!(stat(&instance, 0, counted), u32::from(active), "{guid} active {active}");
         }
-    }
-
-    #[test]
-    fn a_respawn_avoids_points_beside_a_hidden_enemy() {
-        use super::super::team::Team::Alpha;
-        let at = |x| crate::content::Spawn { position: [x, 0., 0.], angle: 0. };
-        // Several teammates near the close point used to outweigh the enemy beside it.
-        let allies = [[5., 0., 0.], [8., 0., 0.], [-5., 0., 0.]];
-        let choose = |points: &[f32], enemies: &[([f32; 3], f32)]| scored_respawn_point(&[points.iter().map(|&x| at(x)).collect()],
-            enemies, &allies, &[], &[], Alpha, None, |_| 0).position[0];
-        let enemy = ([3., 0., 0.], std::f32::consts::FRAC_PI_2);
-        assert_eq!(choose(&[0., 90.], &[enemy]), 90.);
-        // Two distant enemies are better than one within 10 m, and a sector with only close points still gives the farthest.
-        assert_eq!(choose(&[0., 90.], &[enemy, ([130., 0., 0.], 0.), ([130., 0., 5.], 0.)]), 90.);
-        assert_eq!(choose(&[0., 12., 21.], &[enemy]), 21.);
     }
 
     #[tokio::test]

@@ -83,7 +83,7 @@ Loadout and faction changes apply at once during selection and at the next respa
 
 The instance owns one match clock. It waits for the allocated roster to finish loading, then runs loadout selection, map intro, player presentation, faction selection, RoundStart, PlayerPreparation and InGame. Each mode's `rules` entry supplies the duration table and score limit (TDM: 10 s selection, 10 s intro, 30 s faction selection, 5 s countdown, 10 min play, 100 points).
 
-Damage, regeneration, deaths, respawns (after the mode's delay, in authored respawn sectors away from enemies), kill statistics and team scores are server-owned ([protocol](protocol.md#player-damage)).
+Damage, regeneration, deaths, respawns (after the mode's delay, in one of the authored respawn sectors that the game's own presets rate safe (`respawnPresets` and `respawnSettings` in `matchmaking.json`)), kill statistics and team scores are server-owned ([protocol](protocol.md#player-damage)).
 
 The native roster lists every admitted player, including the recipient, before faction selection, with their name, profile UUID, presence and team.
 
