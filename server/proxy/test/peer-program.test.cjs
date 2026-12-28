@@ -17,7 +17,7 @@ const PROGRAM = process.env.XD_TEST_PEER_PROGRAM ?? path.join(ROOT, `build/cargo
 const skip = (!fs.existsSync(CERT) && "run the certificate provisioner first") || (!fs.existsSync(PROGRAM) && "build the game server first");
 const BUILD = "main_1963";
 const rules = { XD_GAMESERVER_MAP: "bc_frontend", XD_GAMESERVER_WORLD: "menu", XD_GAMESERVER_TICK_RATE: "30",
-  XD_GAMESERVER_HIT_CHECKS: "Block", XD_MATCH_BOTS: "Off" };
+  XD_GAMESERVER_HIT_CHECKS: "Block", XD_GAMESERVER_NOCLIP_LOCK: "Log", XD_MATCH_BOTS: "Off" };
 
 async function until(check, what, timeout = 8000) {
   const end = Date.now() + timeout;
