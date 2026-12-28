@@ -146,13 +146,19 @@ export function createInventory(auth, config) {
   }
 
   let unlockedCategories = new Set(config.unlocks ?? []);
+  const promoItems = new Set(
+    (config.promoItems ?? String(process.env.XD_PROMO_ITEMS ?? "").split(","))
+      .map((uid) => String(uid).trim().toUpperCase())
+      .filter(Boolean),
+  );
 
-  /// The store items of the build the player owns: their inventory and the unlocked categories.
+  /// The store items of the build the player owns: their inventory, promo grants, and unlocked categories.
   function owned(profileId, appBuildId) {
     const id = account(profileId).id;
     const inventory = new Set(auth.inventory(id).map((entry) => entry.store_uid));
     const spent = new Set(auth.spentBoosterStock(id).map((row) => row.store_uid));
     return build(appBuildId).items.filter((item) => inventory.has(item.store)
+      || promoItems.has(item.store)
       || (unlockedCategories.has(item.category) && !spent.has(item.store)));
   }
 
