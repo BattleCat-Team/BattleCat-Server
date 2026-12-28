@@ -113,3 +113,9 @@ costs and rewards on the panel's Rewards track page; see
 BattleCat's own code is licensed under the GNU General Public License v3.0
 ([LICENSE](LICENSE)). Third-party libraries and their licenses are listed in
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+## Credits
+
+Match replays and the choice of respawn points are inspired by [Xdefiant-Randoms](https://github.com/Xdefiant-Randoms).
+
+Based on xd-server by bodnjenie - https://github.com/Xdefiant-Randoms/xd-server
