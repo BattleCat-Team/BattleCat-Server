@@ -284,11 +284,15 @@ impl Connection {
                         self.log.event("link-message-ignored", json!({"error": format!("{error:#}")}));
                     }
                 }
-                Some(message) = self.messages.recv() => write.write_all(format!("{message}\n").as_bytes()).await?,
+                Some(message) = self.messages.recv() => {
+                    tokio::time::timeout(SILENT, write.write_all(format!("{message}\n").as_bytes())).await
+                        .context("sending to the server timed out")??;
+                }
                 _ = pings.tick() => {
                     ensure!(heard.elapsed() < SILENT, "the server went silent");
                     let ping = json!({"t": "ping", "at": started.elapsed().as_secs_f64() * 1000.0, "rtt": trip});
-                    write.write_all(format!("{ping}\n").as_bytes()).await?;
+                    tokio::time::timeout(SILENT, write.write_all(format!("{ping}\n").as_bytes())).await
+                        .context("sending ping to the server timed out")??;
                 }
             }
         }
@@ -451,12 +455,16 @@ impl WorkerConnection {
                         other => self.log.event("extension-link-message-ignored", json!({"type": other})),
                     }
                 }
-                Some(message) = self.messages.recv() => write.write_all(format!("{message}\n").as_bytes()).await?,
+                Some(message) = self.messages.recv() => {
+                    tokio::time::timeout(SILENT, write.write_all(format!("{message}\n").as_bytes())).await
+                        .context("sending to the extension hub timed out")??;
+                }
                 _ = pings.tick() => {
                     ensure!(heard.elapsed() < SILENT, "the extension hub went silent");
                     let mut ping = serde_json::to_value((self.stats)(watched))?;
                     (ping["t"], ping["at"]) = ("ping".into(), (started.elapsed().as_secs_f64() * 1000.0).into());
-                    write.write_all(format!("{ping}\n").as_bytes()).await?;
+                    tokio::time::timeout(SILENT, write.write_all(format!("{ping}\n").as_bytes())).await
+                        .context("sending ping to the extension hub timed out")??;
                 }
             }
         }

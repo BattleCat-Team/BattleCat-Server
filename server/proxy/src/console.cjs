@@ -13,6 +13,7 @@ const HELP = [
   "extension-scoreboards: the live scoreboard of every match on extension VPS workers",
   "extension-drain <id> <on|off>: sends no new players or matches to an extension VPS, before maintenance or its end",
   "extension-limit <id> <0..100000>: sets a live player cap for an extension VPS (0 = unlimited)",
+  "extension-unpause <id>: clears a temporary loss/strain pause on an extension VPS immediately",
   "debug-match <build> <mode> <map> <profile,...>: authenticated direct debug match",
   "matches: lists match catalogs and waiting lobbies",
   "playlist-menu <appBuildId>: returns enabled native menu definitions",
@@ -63,6 +64,10 @@ function createCommands({ state, settings, log }) {
     if (verb === "extension-limit" && args.length === 2 && /^\d+$/u.test(args[1])) {
       if (!state.extensions) throw Error("Extension servers are not enabled");
       return state.extensions.setMaxPlayers(args[0], Number(args[1]));
+    }
+    if (verb === "extension-unpause" && args.length === 1) {
+      if (!state.extensions) throw Error("Extension servers are not enabled");
+      return state.extensions.unpause(args[0]);
     }
     if (verb === "hosting-modes" && (args.length === 0 || args.length === 2)) {
       if (!state.hosting) throw Error("Hosting mode control not available");

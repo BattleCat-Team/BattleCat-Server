@@ -25,8 +25,9 @@ const PROBE_MS = 2000;
 const PROBE_FAILURES = 2;
 /// A worker that still runs its worlds may take this long to reconnect; its players' match leases outlast it.
 const RECONNECT_MS = 40_000;
-/// Pause for new players after a loss, doubled with each further loss within an hour.
-const PAUSE_MS = 60_000, MAX_PAUSE_MS = 1_800_000, LOSS_MEMORY_MS = 3_600_000;
+/// Pause for new players after a loss, doubled with each further loss within an hour (capped at 60 s so
+/// transient hub outages/DDoS waves do not lock out healthy workers for long).
+const PAUSE_MS = 15_000, MAX_PAUSE_MS = 60_000, LOSS_MEMORY_MS = 3_600_000;
 /// Half of the players with bad connections for this long means the VPS itself is throttled or overloaded.
 const STRAIN_MS = 10_000, STRAIN_PAUSE_MS = 300_000, STRAIN_PLAYERS = 3;
 /// Players join within seconds of being sent to a worker.
@@ -522,6 +523,17 @@ class ExtensionHub {
     this.log("extension-drain", { id, drained });
     this.publishState();
     return { id, drained };
+  }
+
+  unpause(name) {
+    const id = name.toLowerCase();
+    if (!this.workers.has(id) && !this.standing.has(id)) throw Error("Unknown extension server");
+    const standing = this.standingOf(id);
+    standing.pausedUntil = 0;
+    standing.losses = [];
+    this.log("extension-unpaused", { id });
+    this.publishState();
+    return { id, pausedUntil: 0 };
   }
 
   maxPlayersFor(id) {
