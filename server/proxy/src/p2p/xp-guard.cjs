@@ -4,6 +4,8 @@
 const HOUR = 3600_000;
 const DEFAULT_LIMITS = Object.freeze({ maxXpPerMinute: 1500, maxMatchXp: 25_000, maxWeaponXpPerMatch: 15_000,
   maxHourlyXp: 60_000, minMatchSeconds: 30 });
+/// Above the number of statistics a match can count, so none of a real match is dropped.
+const MAX_STATS = 256;
 const amount = value => Math.max(0, Math.trunc(Number(value) || 0));
 
 class XpGuard {
@@ -60,26 +62,30 @@ class XpGuard {
     return { xp, grants };
   }
 
-  /// A match result with its experience, combat stats, and play time limited.
-  result(account, profile, payload) {
+  /// What a player who left early did, with the combat stats, challenge statistics and play time limited.
+  leave(account, payload) {
     const limited = structuredClone(payload);
     const elapsed = Math.ceil((this.clock() - account.joinedAt) / 1000) + 15;
     limited.playtimeSeconds = Math.min(amount(limited.playtimeSeconds), elapsed);
-    limited.xpGained = this.player(account, profile, limited.xpGained);
     if (limited.kills !== undefined) limited.kills = Math.min(amount(limited.kills), 250);
     if (limited.deaths !== undefined) limited.deaths = Math.min(amount(limited.deaths), 250);
     if (limited.assists !== undefined) limited.assists = Math.min(amount(limited.assists), 250);
     if (limited.score !== undefined) limited.score = Math.min(amount(limited.score), 100_000);
     if (limited.damage !== undefined) limited.damage = Math.min(amount(limited.damage), 200_000);
+    for (const field of ["statDeltas", "statBests"]) {
+      if (limited[field] && typeof limited[field] === "object")
+        limited[field] = Object.fromEntries(Object.entries(limited[field]).slice(0, MAX_STATS)
+          .map(([uid, value]) => [uid, Math.min(amount(value), 50_000)]));
+    }
+    return limited;
+  }
+
+  /// A match result, limited as an early leave and with its experience limited too.
+  result(account, profile, payload) {
+    const limited = this.leave(account, payload);
+    limited.xpGained = this.player(account, profile, limited.xpGained);
     for (const flag of ["won", "lost", "mvp"]) {
       if (limited[flag] !== undefined) limited[flag] = Boolean(limited[flag]);
-    }
-    if (limited.statDeltas && typeof limited.statDeltas === "object") {
-      const clamped = {};
-      for (const [uid, value] of Object.entries(limited.statDeltas).slice(0, 64)) {
-        clamped[uid] = Math.min(amount(value), 50_000);
-      }
-      limited.statDeltas = clamped;
     }
     for (const [field, kind] of [["weaponXp", "weapons"], ["characterXp", "characters"]]) {
       if (limited[field] && typeof limited[field] === "object") {
