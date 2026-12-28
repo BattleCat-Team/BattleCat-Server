@@ -1092,6 +1092,13 @@ impl Brain {
         self.next_grenade_at = 0;
     }
 
+    /// What the bot is after, for match recordings.
+    pub fn intent(&self) -> crate::game::recording::Intent {
+        let states = [self.regroup.is_some(), self.retreat.is_some(), self.wary, self.hold.is_some(), self.hindrance.is_some()];
+        crate::game::recording::Intent { target: self.target.map(|target| target.conn), goal: self.path.last().map(Leg::end), role: self.role as u8,
+            state: states.into_iter().enumerate().map(|(bit, set)| u8::from(set) << bit).sum() }
+    }
+
     pub fn debug_state(&self) -> serde_json::Value {
         serde_json::json!({
             "difficulty": format!("{:?}", self.tier).to_lowercase(),

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::admin::{Admin, Purpose};
+use crate::recordings::Recordings;
 use crate::scoreboard::{self, Board, Column, Pick};
 
 #[derive(Default, Deserialize)]
@@ -80,11 +81,15 @@ struct Candidate { map: Option<String>, mode: Option<String>, random: bool, vote
 struct Player { profile: String, name: String }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum View { Live, Lobbies, Playlists }
+enum View { Live, Lobbies, Playlists, Recordings }
 
 pub struct Matches {
     pub playlists: crate::playlists::Editor,
     view: View,
+    /// Of the running matches, and those the Recordings view searches for.
+    live_recordings: Recordings,
+    recordings: Recordings,
+    recordings_search: String,
     /// Live scoreboards of the game server and of the extension VPS workers.
     boards: Result<Vec<Board>, String>,
     worker_boards: Vec<Board>,
@@ -109,13 +114,18 @@ pub struct Matches {
 
 impl Default for Matches {
     fn default() -> Self {
-        Self { playlists: crate::playlists::Editor::default(), view: View::Live, boards: Ok(Vec::new()), worker_boards: Vec::new(), sort: Column::Kills, together: false, snapshot: Snapshot::default(), error: None, feedback: None, polled: None, pending: false, action: false,
+        Self { playlists: crate::playlists::Editor::default(), view: View::Live, live_recordings: Recordings::default(), recordings: Recordings::default(), recordings_search: String::new(), boards: Ok(Vec::new()), worker_boards: Vec::new(), sort: Column::Kills, together: false, snapshot: Snapshot::default(), error: None, feedback: None, polled: None, pending: false, action: false,
             selected: None, select_after_refresh: None, build: String::new(), mode: String::new(), map: String::new(), capacity: 12, time_left: 600 }
     }
 }
 
 impl Matches {
     pub fn poll(&mut self, admin: &Admin) {
+        match self.view {
+            View::Live => self.live_recordings.poll(admin, "recordings-live"),
+            View::Recordings => self.recordings.poll(admin, format!("recordings {}", self.recordings_search.trim()).trim_end()),
+            View::Lobbies | View::Playlists => {}
+        }
         if !self.pending && self.polled.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.pending = true;
             self.polled = Some(Instant::now());
@@ -169,6 +179,11 @@ impl Matches {
         }
     }
 
+    pub fn receive_recordings(&mut self, command: &str, result: &Result<Value, String>) {
+        self.live_recordings.receive(command, result);
+        self.recordings.receive(command, result);
+    }
+
     pub fn receive_scoreboards(&mut self, result: Result<Value, String>) { self.boards = result.and_then(scoreboard::parse); }
 
     /// Servers without extension VPS workers, or older ones, have none.
@@ -189,6 +204,7 @@ impl Matches {
             ui.selectable_value(&mut self.view, View::Live, format!("Live matches ({})", self.snapshot.running.len()));
             ui.selectable_value(&mut self.view, View::Lobbies, format!("Lobbies ({})", self.snapshot.lobbies.len()));
             ui.selectable_value(&mut self.view, View::Playlists, "Playlists");
+            ui.selectable_value(&mut self.view, View::Recordings, "Recordings");
         });
         ui.add_space(12.0);
         if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED, error); }
@@ -199,6 +215,12 @@ impl Matches {
         match self.view {
             View::Live => return self.live(ui, admin, sessions, discord),
             View::Playlists => { self.playlists.show(ui, admin, &self.snapshot.catalogs); return None; }
+            View::Recordings => {
+                ui.add(egui::TextEdit::singleline(&mut self.recordings_search).desired_width(300.0).hint_text("Player, profile ID, map, mode or match..."));
+                ui.add_space(8.0);
+                egui::ScrollArea::both().id_salt("recordings").auto_shrink([false, false]).show(ui, |ui| self.recordings.show(ui, None));
+                return None;
+            }
             View::Lobbies => {}
         }
         let list_width = (ui.available_width() * 0.35).clamp(250.0, 350.0);
@@ -300,6 +322,7 @@ impl Matches {
                     let session = sessions.iter().find(|(profile, _)| active.players.iter().any(|player| &player.profile == profile))
                         .map(|&(_, session)| session);
                     ui.horizontal(|ui| {
+                        self.live_recordings.watch_match(ui, &active.id);
                         ui.add_enabled_ui(session.is_some(), |ui| {
                             ui.label("Time left");
                             crate::app::time_left_field(ui, &mut self.time_left);

@@ -181,6 +181,7 @@ pub async fn run(arguments: impl Iterator<Item = String>) -> anyhow::Result<()> 
         Backend::linked(link.clone()),
         Proxy::linked(link.clone()),
         log.clone(),
+        crate::open_recordings(&options.log, &log)?,
         options.listeners.clone(),
     );
     *server_slot.lock().expect("server slot") = Some(server.clone());

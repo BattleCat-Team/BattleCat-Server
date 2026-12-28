@@ -103,7 +103,7 @@ async fn serve(arguments: impl Iterator<Item = String>) -> anyhow::Result<()> {
     // Developers can reach this PC's own admin console.
     config.admin = std::env::var("BATTLECAT_P2P_ADMIN").ok();
     let world = crate::Server::new(config, None, MAX_WORLDS, Backend::linked(link.clone()), Proxy::linked(link.clone()), log.clone(),
-        vec![(build, game_server)]);
+        None, vec![(build, game_server)]);
     world.accept(endpoint.clone(), build);
     world.serve_admin();
 

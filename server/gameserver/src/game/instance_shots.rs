@@ -45,7 +45,15 @@ struct Landing {
 struct Landed {
     hits: HashMap<usize, PlayerHit>,
     shield_hits: Vec<(usize, PlayerHit)>,
-    refused: Vec<&'static str>,
+    refused: Vec<Refused>,
+}
+
+/// A reported hit on the soldier in seat `victim` that the checks doubt.
+pub(super) struct Refused {
+    pub reason: &'static str,
+    pub victim: usize,
+    pub origin: [f32; 3],
+    pub impact: [f32; 3],
 }
 
 impl Landed {
@@ -308,7 +316,7 @@ impl<'a> ShotCheck<'a> {
 
     /// Checks a hit the client reported.
     fn reported(&self, ray: &ProjectileRay, origin: [f32; 3], hit: &ProjectileHit, victim: usize, hard_headed: bool,
-        refused: &mut Vec<&'static str>) -> Option<Landing> {
+        refused: &mut Vec<Refused>) -> Option<Landing> {
         let lag_comp = self.instance.instances.lag_compensation;
         let (current, rewound) = self.poses(victim);
         let (matched, matched_pose, matched_offset) = self.match_pose(victim, current, hit.impact);
@@ -342,7 +350,7 @@ impl<'a> ShotCheck<'a> {
         if let Some(reason) = rejected {
             self.instance.log.event("player-hit-rejected", json!({"conn": self.sender.conn(), "reason": reason, "blocked": blocked,
                 "part": hit.part.map(Id::to_guid), "muzzle": muzzle_offset, "rewind": self.max_rewind, "range": range}));
-            if reason != "part" { refused.push(reason); }
+            if reason != "part" { refused.push(Refused { reason, victim, origin, impact: hit.impact }); }
         }
         let part = part.filter(|_| !blocked)?;
         let rewind = matched.unwrap_or(if lag_comp { plausibility::LAG_COMP_LIMIT_MS } else { REWIND_LIMIT_MS });
@@ -392,11 +400,13 @@ impl Instance {
     /// selects the weapon's multiplier; the muzzle and impact must fit the server's positions. Escort's payload is no part
     /// of that: the client's payload stops no rounds, so refusing hits across it makes soldiers near it invulnerable.
     pub(super) fn damage_players(&mut self, shooter: usize, shot: &AcceptedShot) {
+        self.record_shot(shooter, shot);
         let Some(landed) = ShotCheck::new(self, shooter, shot).map(|check| check.run()) else { return; };
+        for refused in &landed.refused { self.record_refused(shooter, shot.action.item_type, refused); }
         let member = &mut self.members[shooter].member;
         let (conn, weapon) = (member.conn(), shot.action.item_type);
         let gameplay = member.gameplay.as_mut().expect("a shooter plays");
-        for reason in landed.refused { *gameplay.rejected_hits.entry(reason).or_default() += 1; }
+        for refused in landed.refused { *gameplay.rejected_hits.entry(refused.reason).or_default() += 1; }
         let incendiary = gameplay.player.applied.and_then(|applied| member.build.incendiary_rounds.get(&applied.faction)).copied();
         for (victim, hit) in landed.hits {
             let origin = hit.origin;

@@ -338,6 +338,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     proxyCapture: flag("ProxyCapture", "XD_PROXY_CAPTURE", false),
     gameServerTrace: value("GameServerTrace", "XD_GAMESERVER_TRACE", ""),
     netcodeDebug: flag("NetcodeDebug", "XD_NETCODE_DEBUG", false),
+    matchRecordingsMB: whole("MatchRecordingsMB", "XD_MATCH_RECORDINGS_MB", 0, 0, 10_000_000),
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, dedicated, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
@@ -484,6 +485,9 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_PROXY_CAPTURE: settings.logging.proxyCapture ? "1" : "0",
     XD_GAMESERVER_TRACE: settings.logging.gameServerTrace,
     XD_NETCODE_DEBUG: String(settings.logging.netcodeDebug),
+    XD_MATCH_RECORDINGS_MB: String(settings.logging.matchRecordingsMB),
+    // Not among this start's logs, which are deleted by the number of starts and not by size.
+    XD_MATCH_RECORDINGS_DIR: path.join(settings.logDirectory, "recordings"),
     LOG_FILE: path.join(logs, "backend.ndjson"),
   };
 }

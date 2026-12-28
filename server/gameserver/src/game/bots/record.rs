@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(batch.received_sequences, [12, 13]);
         assert_eq!(batch.newest(None), Some(input::Checkpoint { sequence: 13, clock: 1016 }));
         assert_eq!(batch.positions, [(12, [0.5, 0., -1.]), (13, [0.6, 0., -1.])]);
-        assert!((batch.headings[1].1 - 1.).abs() < 1e-3);
+        assert!((batch.looks[1].1.0 - 1.).abs() < 1e-3);
         assert_eq!(batch.actions[0].kind, 7);
         let weapon = &batch.weapon_actions[0];
         assert_eq!((weapon.item, weapon.clip_ammo, weapon.projectiles), (Id { low: 0x105, high: 0x0000_0001_0000_0000 }, 29, 2));

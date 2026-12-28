@@ -65,6 +65,14 @@ test("the noclip lock only logs unless the host turns it on", t => {
   assert.throws(() => loadServerConfig(directory(t, ""), { XD_GAMESERVER_NOCLIP_LOCK: "off" }));
 });
 
+test("matches are recorded only up to the disk space the host allows", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).logging.matchRecordingsMB, 0);
+  assert.equal(loadServerConfig(directory(t, "[Logging]\nMatchRecordingsMB=4096\n"), {}).logging.matchRecordingsMB, 4096);
+  assert.throws(() => loadServerConfig(directory(t, ""), { XD_MATCH_RECORDINGS_MB: "lots" }));
+  const settings = loadServerConfig(directory(t, ""), {});
+  assert.equal(sessionEnvironment(path.join(settings.logDirectory, "session-1"), {}, settings).XD_MATCH_RECORDINGS_DIR, path.join(settings.logDirectory, "recordings"));
+});
+
 test("movement packets are off unless the host turns each part on", t => {
   assert.deepEqual({ ...loadServerConfig(directory(t, ""), {}).network },
     { datagramMovement: false, datagramInput: false, compactFormat: false, positionRounding: false });

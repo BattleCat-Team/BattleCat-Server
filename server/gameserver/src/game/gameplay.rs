@@ -50,6 +50,8 @@ pub struct Gameplay {
     /// Non-renewing areas already applied to this player, by owner connection and graph instance.
     pub(super) applied_healing_areas: Vec<(usize, Id)>,
     pub(super) disruption: Option<super::talents::Disruption>,
+    /// Every view direction since the last tick, while the match is recorded.
+    pub(super) looks: Option<Vec<super::recording::Look>>,
     pub(super) flash_looks: Vec<super::talents::FlashLook>,
     pub(super) blind: Option<super::talents::Blind>,
     pub(super) flash_hits: Vec<(usize, Id, [f32; 3])>,
@@ -166,7 +168,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
             initial_spawn: InitialSpawn::Completed, placing_since: None,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
@@ -181,7 +183,7 @@ impl Gameplay {
         player.origin = plan.spawn.position;
         player.abilities.charge_rules = plan.rules.ultimate_charge;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, preparing: false, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, placing_since: None, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
@@ -859,8 +861,11 @@ impl Gameplay {
     fn on_movement(&mut self, build: &Build, batch: &input::Batch, checkpoint: input::Checkpoint, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
         let moves = self.player.phase == Phase::Playing && self.can_move();
         let player = &mut self.player;
-        if player.position_correction.is_none() && let Some(heading) = batch.heading(player.input, checkpoint) {
-            player.position.angle = heading;
+        if let Some(looks) = self.looks.as_mut().filter(|_| player.position_correction.is_none() && player.alive()) {
+            looks.extend(batch.looks(player.input, checkpoint));
+        }
+        if player.position_correction.is_none() && let Some((heading, pitch)) = batch.look(player.input, checkpoint) {
+            (player.position.angle, player.pitch) = (heading, pitch);
             if player.alive() { self.conduct.looked(heading, checkpoint.clock); }
         }
         if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
@@ -1733,6 +1738,27 @@ mod tests {
             assert!(practice.player.abilities.ultra_refill.is_none());
             assert!(practice.player.on_skill_start(build, &request, &mut table, 2001).is_none(), "duplicate packets cannot restart a graph");
         }
+    }
+
+    #[test]
+    fn a_recorded_match_keeps_every_view_direction_once() {
+        use super::super::bots::record::{self, Record};
+        use super::super::recording::{Look, yaw_steps};
+        let build = season3();
+        let mut game = playing();
+        let mut table = ids();
+        game.looks = Some(Vec::new());
+        let record = |sequence: i32| Record { sequence, clock: 1000 + 7 * sequence as u64, stick: [0; 4], heading: 0.1 * sequence as f32, pitch: -100 * sequence as i16,
+            offset: [0.; 3], state: 0, actions: Vec::new() };
+        for sequences in [10..13, 11..15] {
+            let body = record::batch(build, &sequences.map(record).collect::<Vec<_>>(), &game.player.inventory);
+            game.on_input(build, &body, &mut table, 1000).unwrap();
+        }
+        let expected: Vec<Look> = (10..15).map(|sequence| Look { clock: 1000 + 7 * i64::from(sequence), yaw: yaw_steps(0.1 * sequence as f32), pitch: -100 * sequence as i16 }).collect();
+        let looks = game.looks.unwrap();
+        assert_eq!(looks.iter().map(|look| (look.clock, look.pitch)).collect::<Vec<_>>(), expected.iter().map(|look| (look.clock, look.pitch)).collect::<Vec<_>>());
+        assert!(looks.iter().zip(&expected).all(|(look, expected)| look.yaw.abs_diff(expected.yaw) <= 1));
+        assert_eq!(game.player.pitch, -1400);
     }
 
     #[test]

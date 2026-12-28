@@ -61,7 +61,7 @@ use crate::game::time;
 use crate::game::world::WorldKind;
 use crate::wire::Id;
 
-const SIM_USAGE: &str = "usage: battlecat-gameserver simulate <map> <mode> [--build <name>] [--difficulty weak|medium|strong|random] [--matches <n>] [--capacity <n>] [--max-minutes <n>] [--log-dir <dir>]";
+const SIM_USAGE: &str = "usage: battlecat-gameserver simulate <map> <mode> [--build <name>] [--difficulty weak|medium|strong|random] [--matches <n>] [--capacity <n>] [--max-minutes <n>] [--log-dir <dir>] [--record <dir>]";
 const TICK_STEP: Duration = Duration::from_millis(33);
 
 /// Grouping metric for Escort: a bot this far from the payload travels; a teammate this close travels with it.
@@ -86,6 +86,8 @@ pub struct SimConfig {
     pub capacity: usize,
     pub max_minutes: u64,
     pub log_dir: Option<PathBuf>,
+    /// Records the matches there for the replay viewer.
+    pub record: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -167,7 +169,7 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     let mut matches = 1usize;
     let mut capacity = 12usize;
     let mut max_minutes = 30u64;
-    let mut log_dir = None;
+    let (mut log_dir, mut record) = (None, None);
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -177,12 +179,13 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
             "--capacity" => capacity = args.next().context("--capacity requires a value")?.parse()?,
             "--max-minutes" => max_minutes = args.next().context("--max-minutes requires a value")?.parse()?,
             "--log-dir" => log_dir = Some(PathBuf::from(args.next().context("--log-dir requires a value")?)),
+            "--record" => record = Some(PathBuf::from(args.next().context("--record requires a value")?)),
             other => bail!("unknown option {other:?}\n{SIM_USAGE}"),
         }
     }
     ensure!(matches >= 1, "--matches must be at least 1");
 
-    let config = SimConfig { build: build_name, map, mode, difficulty, matches, capacity, max_minutes, log_dir };
+    let config = SimConfig { build: build_name, map, mode, difficulty, matches, capacity, max_minutes, log_dir, record };
     let reports = simulate(&config)?;
     print_summary(&config, &reports);
     Ok(())
@@ -462,7 +465,8 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     };
     let log = EventLog::open(&log_dir)?;
     let mut events = log.watch();
-    let instances = Arc::new(Instances::new(1, 30, HitChecks::Block).with_bots(Some(config.difficulty)).headless());
+    let recordings = config.record.clone().map(|dir| crate::game::recording::Recordings::open(dir, u64::MAX, log.clone())).transpose()?;
+    let instances = Arc::new(Instances::new(1, 30, HitChecks::Block).with_bots(Some(config.difficulty)).with_recordings(recordings).headless());
     let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: &build.name, members: Vec::new(), joining: Vec::new(),
         match_id: Some(plan.id), profiles: Default::default(), load: 0.0, slowest_tick: Duration::ZERO, scoreboard: None }));
     let mut instance = Instance::new(run_index as u64, Some(plan), Vec::new(), TICK_STEP, status, log, instances);

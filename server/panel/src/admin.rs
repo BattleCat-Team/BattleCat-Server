@@ -47,6 +47,8 @@ pub enum Purpose {
     RemoteMatchmaking,
     Extensions,
     WorkerSessions,
+    /// The recorded matches that this command finds.
+    Recordings(String),
 }
 
 pub struct Answer {

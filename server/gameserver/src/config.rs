@@ -35,6 +35,15 @@ pub struct Config {
     pub netcode_debug: bool,
 }
 
+/// Where this machine keeps match recordings and the most bytes they may take; None without a limit. Never part of
+/// the rules a player's PC gets.
+pub fn recordings(log_dir: &std::path::Path) -> anyhow::Result<Option<(std::path::PathBuf, u64)>> {
+    let Some(text) = environment("XD_MATCH_RECORDINGS_MB") else { return Ok(None) };
+    let megabytes = whole(Some(&text), "XD_MATCH_RECORDINGS_MB", 0, 10_000_000)?;
+    let directory = environment("XD_MATCH_RECORDINGS_DIR").map_or_else(|| log_dir.join("recordings"), Into::into);
+    Ok((megabytes != 0).then_some((directory, megabytes << 20)))
+}
+
 /// What only a game server next to the backend and the proxy has.
 pub struct Local {
     pub matchmaking_key: Option<[u8; 32]>,

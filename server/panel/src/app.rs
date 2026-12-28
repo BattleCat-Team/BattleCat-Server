@@ -20,9 +20,9 @@ const CONSOLE_LINES: usize = 1000;
 const ACTIVITY: usize = 50;
 const FIELD_KINDS: [&str; 12] = ["id", "guid", "u", "i", "u16", "u64", "i64", "f", "v", "b", "s", "hex"];
 const REFILL_HELP: &str = "Fills magazines (except during a reload), reserve ammunition and the grenade. The ability and the ultimate stay as they are.";
-const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
+pub(crate) const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
 const YELLOW: Color32 = Color32::from_rgb(220, 180, 70);
-const RED: Color32 = Color32::from_rgb(220, 90, 80);
+pub(crate) const RED: Color32 = Color32::from_rgb(220, 90, 80);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -199,6 +199,7 @@ pub struct App {
     flags: Vec<Value>,
     players_polled: Option<Instant>,
     player_search: String,
+    player_recordings: crate::recordings::Recordings,
     player_filter: PlayerFilter,
     /// Session list search, category filter, and match-instance grouping.
     session_search: String,
@@ -286,6 +287,7 @@ impl App {
             flags: Vec::new(),
             players_polled: None,
             player_search: String::new(),
+            player_recordings: Default::default(),
             player_filter: PlayerFilter::All,
             session_search: String::new(),
             session_filter: SessionFilter::All,
@@ -505,6 +507,7 @@ impl App {
                 self.admin.send_backend(Purpose::Flags(id.clone()), &format!("flags {id}"));
             }
         }
+        if self.page == Page::Players && let Some(id) = &self.player { self.player_recordings.poll(&self.admin, &format!("recordings {id}")); }
         if self.polls != 0 || self.polled.is_some_and(|polled| polled.elapsed() < POLL) {
             return;
         }
@@ -670,6 +673,10 @@ impl App {
                     }
                     Err(e) => self.remote_live.last_error = Some(format!("matchmaking-settings: {e}")),
                 },
+                Purpose::Recordings(command) => {
+                    self.matches.receive_recordings(&command, &answer.result);
+                    self.player_recordings.receive(&command, &answer.result);
+                }
                 Purpose::Extensions => {
                     self.extensions = Some(answer.result);
                 }
@@ -1749,10 +1756,11 @@ impl App {
         let flagged = |player: &Value| player["flaggedMatches"].as_u64().unwrap_or(0) > 0 && player["banned"].as_bool() != Some(true);
         let flagged_count = players.iter().filter(|player| flagged(player)).count();
 
+        let mut searched = false;
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.player_search)
+            searched = ui.add(egui::TextEdit::singleline(&mut self.player_search)
                 .desired_width(240.0)
-                .hint_text("Search name, Discord ID or profile ID..."));
+                .hint_text("Search name, Discord ID or profile ID...")).changed();
             if !self.player_search.is_empty() && ui.button("×").on_hover_text("Clear search").clicked() {
                 self.player_search.clear();
             }
@@ -1786,6 +1794,10 @@ impl App {
             b.3.is_some().cmp(&a.3.is_some())
                 .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
         });
+
+        // A search shows the player it names, or the only one it leaves.
+        let named = filtered.iter().find(|player| player.1.to_lowercase() == query).or(if let [only] = &filtered[..] { Some(only) } else { None });
+        if searched && !query.is_empty() && let Some(&(id, ..)) = named && self.player.as_deref() != Some(id) { self.show_player(id.to_owned()); }
 
         let mut commands = Vec::new();
         let mut game_commands = Vec::new();
@@ -1846,6 +1858,12 @@ impl App {
                         team_controls(ui, session.id, &name, self.states.get(&session.id), &mut game_commands);
                     });
                 }
+                card(ui, |ui| {
+                    ui.strong(format!("Recorded matches of {name}"));
+                    ui.add_space(4.0);
+                    egui::ScrollArea::both().id_salt("player_recordings").max_height(240.0).auto_shrink([false, true])
+                        .show(ui, |ui| self.player_recordings.show(ui, Some(&id)));
+                });
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         dot(ui, if banned { RED } else if current_world.is_some() { GREEN } else { Color32::GRAY });

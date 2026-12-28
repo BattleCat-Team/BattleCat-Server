@@ -45,6 +45,8 @@ Each build's modes, maps and playlists are in `data/builds/<build>/matchmaking.j
 - PvP lobbies move through waiting, voting and map-selected phases. A lobby with the playlist minimum waits `[Matches] PlayerWaitSeconds` (2-120, default 30) for more players, or 2 seconds once full. Then voting starts and lasts `[Matches] VotingSeconds` (5-120, default 25). Each member has one vote; the highest tally wins with random tie-breaking, and Random picks a compatible pair outside the two nominations.
 - Votes and lobby updates use the verified game session, never a client-supplied identity. Updates enter the instance's input queue and are held until PlayerReady.
 
+With `[Logging] MatchRecordingsMB` set, matches are recorded to `logs/recordings`. The panel lists them under **Matches → Recordings** and per player on **Players**; its Watch buttons open them in the replay viewer at `XD_REPLAY_VIEWER`.
+
 The panel's Matches page uses the proxy console:
 
 | Command | Effect |

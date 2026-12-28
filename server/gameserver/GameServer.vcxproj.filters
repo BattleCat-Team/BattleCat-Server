@@ -359,6 +359,9 @@
     <None Include="src\game\instance_power_ups.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_recording.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\instance_scoreboard.rs">
       <Filter>src\game</Filter>
     </None>
@@ -441,6 +444,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\progression.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\recording.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\remote_player.rs">

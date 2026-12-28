@@ -39,7 +39,8 @@ pub struct Batch {
     pub received_sequences: Vec<i32>,
     /// Native positions keyed by input sequence: world coordinates in S2, offsets in S3.
     pub positions: Vec<(i32, [f32; 3])>,
-    pub headings: Vec<(i32, f32)>,
+    /// Yaw in radians and vertical look in π/32767 steps upwards.
+    pub looks: Vec<(i32, (f32, i16))>,
     /// Movement-state bytes (S3 input part 4, S2 flag 8); bit 4 is set while crouched or sliding.
     pub movement_states: Vec<(i32, u8)>,
     pub baseline: u64,
@@ -56,8 +57,18 @@ pub struct Batch {
 }
 
 impl Batch {
-    pub fn heading(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<f32> {
-        newest_value(&self.headings, latest, newest)
+    pub fn look(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<(f32, i16)> {
+        newest_value(&self.looks, latest, newest)
+    }
+    /// Every view direction after `latest` and up to `newest`, in order.
+    pub fn looks(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> impl Iterator<Item = super::recording::Look> + '_ {
+        let mut last = latest.map(|latest| latest.sequence);
+        self.records.iter().filter_map(move |record| {
+            if record.sequence > newest.sequence || last.is_some_and(|last| record.sequence <= last) { return None; }
+            let &(_, (yaw, pitch)) = self.looks.iter().find(|(sequence, _)| *sequence == record.sequence)?;
+            last = Some(record.sequence);
+            Some(super::recording::Look { clock: self.baseline.wrapping_add_signed(record.offset.into()) as i64, yaw: super::recording::yaw_steps(yaw), pitch })
+        })
     }
     pub fn crouched(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<bool> {
         newest_value(&self.movement_states, latest, newest).map(|state| state & CROUCHED != 0)
@@ -145,8 +156,7 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
             // Yaw as in S3: raw little-endian u16 in 2π/65536 steps; the ZigZag int after it is pitch.
             let yaw = r.bytes(2)?;
             let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;
-            batch.headings.push((sequence, if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw }));
-            r.i16()?;
+            batch.looks.push((sequence, (if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw }, r.i16()?)));
             r.finite_vec3()?;
         }
         if flags != 0 {
@@ -210,16 +220,16 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
             }
             state.parts[0] = Some(body[at..r.position()].to_vec());
         }
-        let heading = if flags & 2 != 0 {
+        let look = if flags & 2 != 0 {
             let at = r.position();
             // Yaw: raw little-endian u16 in 2π/65536 steps, the spawn heading's convention. The
             // ZigZag int after it follows vertical look (pitch), not the facing.
             let yaw = r.bytes(2)?;
             let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;
-            r.i16()?;
+            let pitch = r.i16()?;
             r.u16()?;
             state.parts[1] = Some(body[at..r.position()].to_vec());
-            Some(if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw })
+            Some((if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw }, pitch))
         } else { None };
         let position = if flags & 4 != 0 {
             let at = r.position(); let position = r.finite_vec3()?;
@@ -253,7 +263,7 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         if batch.own.is_none_or(|own| sequence > own.sequence) { batch.own = Some(Checkpoint { sequence, clock }); }
         if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
             if let Some(position) = position { batch.positions.push((sequence, position)); }
-            if let Some(heading) = heading { batch.headings.push((sequence, heading)); }
+            if let Some(look) = look { batch.looks.push((sequence, look)); }
             if let Some(movement_state) = movement_state { batch.movement_states.push((sequence, movement_state)); }
             newest = Some(Checkpoint { sequence, clock });
             batch.records.push(Record { sequence, offset: i32::try_from(clock - base)? });

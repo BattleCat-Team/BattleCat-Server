@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Context, bail, ensure};
+use base64::Engine;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::OwnedWriteHalf;
@@ -29,6 +30,9 @@ const HELP: &[&str] = &[
     "playlist-sync: refresh the playlists of every connected menu session",
     "help | status | sessions",
     "scoreboards: the live scoreboard of every match",
+    "recordings [text]: the newest recorded matches, or those with this player name, profile ID, map, mode or match",
+    "recordings-live: those of the running matches",
+    "recording <name> <offset>: a part of a recording from this byte on, in Base64, with the recording's size and whether its match still runs",
     "watch: streams every event-log record as NDJSON until the connection closes",
     "state <session>: world and player state",
     "team <session|all> <alpha|bravo|none>: assign a team and synchronize the world",
@@ -234,6 +238,13 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
         ("status", []) => return Ok(status(server)),
         ("sessions", []) => return Ok(server.sessions.list()),
         ("scoreboards", []) => return Ok(server.instances.scoreboards()),
+        ("recordings", words) => return Ok(recordings(server)?.find(&words.join(" "))),
+        ("recordings-live", []) => return Ok(recordings(server)?.live()),
+        ("recording", [name, offset]) => {
+            let (recordings, name, offset) = (recordings(server)?, (*name).to_owned(), offset.parse().context("offset")?);
+            let part = tokio::task::spawn_blocking(move || recordings.read(&name, offset)).await??;
+            return Ok(json!({"size": part.size, "running": part.running, "data": base64::prelude::BASE64_STANDARD.encode(part.bytes)}));
+        }
         ("playlist-sync", []) => {
             let sessions: Vec<_> = server.sessions.0.lock().expect("admin sessions").iter()
                 .filter(|(_, s)| s.world == WorldKind::Menu).map(|(id, s)| (*id, s.clone())).collect();
@@ -283,6 +294,10 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
             Ok(Value::Object(answers))
         }
     }
+}
+
+fn recordings(server: &Server) -> anyhow::Result<Arc<crate::game::recording::Recordings>> {
+    server.instances.recordings().context("this server records no matches; set MatchRecordingsMB in server.ini")
 }
 
 /// Game commands are recognized by the same parser that validates their arguments.

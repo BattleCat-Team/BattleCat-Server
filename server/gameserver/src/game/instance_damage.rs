@@ -186,6 +186,11 @@ impl Instance {
         if shooter != victim && self.noclip_refuses(shooter, victim) { return; }
         let burn = matches!(kind, DamageKind::Burn { .. });
         let wound = self.wound(shooter, victim, weapon, &hit, burn);
+        // Shotguns and sniper rifles hit heads for other reasons than good aim.
+        let aimed = !burn && !hit.melee && matches!(crate::content::get().weapon_group(weapon), Some(crate::content::WeaponGroup::AssaultRifle
+            | crate::content::WeaponGroup::SubMachinegun | crate::content::WeaponGroup::LightMachinegun | crate::content::WeaponGroup::Pistol));
+        self.record_damage(shooter, victim, &super::super::recording::Damage { weapon, part: hit.part as u8, killed: wound.killed, burn, melee: hit.melee, aimed,
+            amount: wound.applied, rewind: hit.rewind, origin: hit.origin, impact: hit.impact, victim_feet: wound.position });
         if shooter == victim {
             // A soldier's own blast gives neither kill credit nor a hit marker.
             if wound.killed { self.after_kill(shooter, victim, weapon, &hit, kind, wound, None); }
@@ -197,8 +202,7 @@ impl Instance {
         let kill = wound.killed.then(|| self.kill(shooter, victim, &hit, wound.position, burn));
         let member = &mut self.members[shooter].member;
         member.stats.damage += wound.health_lost;
-        if !burn && !hit.melee && matches!(crate::content::get().weapon_group(weapon),
-            Some(crate::content::WeaponGroup::AssaultRifle | crate::content::WeaponGroup::SubMachinegun | crate::content::WeaponGroup::LightMachinegun)) {
+        if aimed {
             member.gameplay.as_mut().expect("a shooter plays").conduct.hit(hit.part == TargetPart::Head);
         }
         for (stat, amount) in progression::damage_challenge_stats(weapon, hit.melee, wound.affected, wound.health_lost.max(0) as u32) {

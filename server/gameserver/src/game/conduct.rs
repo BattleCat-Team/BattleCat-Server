@@ -146,7 +146,7 @@ pub struct Conduct {
     fastest_turn: f32,
     rays: u32,
     rays_beside_view: u32,
-    /// Hits on soldiers with automatic weapons, and those on the head.
+    /// Hits on soldiers with automatic weapons and pistols, and those on the head.
     hits: u32,
     head_hits: u32,
     /// The newest round: its weapon and input clock.
@@ -187,7 +187,7 @@ impl Conduct {
         self.rays_beside_view += u32::from(turn_degrees(heading, x.atan2(z)) > BESIDE_VIEW_DEGREES);
     }
 
-    /// The player hit a soldier with an automatic weapon.
+    /// The player hit a soldier with an automatic weapon or a pistol.
     pub fn hit(&mut self, head: bool) {
         self.hits += 1;
         self.head_hits += u32::from(head);
@@ -321,9 +321,10 @@ impl Conduct {
     pub fn flags(&self) -> Vec<Flag> {
         let mut flags = Vec::new();
         let mut flag = |kind, text| flags.push(Flag { kind, text });
-        // Recorded matches of 632 players: 12 % is usual, and a banned aimbot had 42 % of 69 hits.
-        if self.hits >= 40 && certain_share(self.head_hits, self.hits) > 0.3 {
-            flag("headshots", format!("{} of {} hits with automatic weapons were on the head ({:.0} %, usual is 12 %)", self.head_hits, self.hits,
+        // 3363 matches of 739 players: 12 % is usual and 32 % rare. This flags 6 of them, and four of the five in which a
+        // tester used an aimbot; a banned one had 42 % of 69 hits.
+        if self.hits >= 20 && certain_share(self.head_hits, self.hits) > 0.3 {
+            flag("headshots", format!("{} of {} hits with automatic weapons and pistols were on the head ({:.0} %, usual is 12 %)", self.head_hits, self.hits,
                 100. * self.head_hits as f32 / self.hits as f32));
         }
         if self.spins >= 5 { flag("spinning", format!("spun at up to {:.0} turns a second, for {} seconds in total", self.fastest_turn / 360., self.spins)); }
@@ -388,7 +389,7 @@ mod tests {
     #[test]
     fn many_headshots_are_flagged_only_with_enough_hits() {
         // Hits and head hits of a usual, a very good and a banned player's match, and of a short one.
-        for (hits, heads, flagged) in [(90, 11, false), (130, 40, false), (69, 29, true), (12, 8, false)] {
+        for (hits, heads, flagged) in [(90, 11, false), (130, 40, false), (69, 29, true), (24, 15, true), (12, 8, false)] {
             let mut conduct = Conduct::default();
             for hit in 0..hits { conduct.hit(hit < heads); }
             assert_eq!(!conduct.flags().is_empty(), flagged, "{heads} of {hits}");

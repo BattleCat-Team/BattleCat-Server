@@ -53,6 +53,7 @@ pub struct Server {
 
 impl Server {
     fn new(config: Config, matchmaking_key: Option<[u8; 32]>, max_worlds: usize, backend: backend::Backend, proxy: proxy::Proxy, log: EventLog,
+        recordings: Option<game::recording::Recordings>,
         listeners: Vec<(&'static build::Build, SocketAddr)>) -> Arc<Self> {
         let instances = Arc::new(game::instance::Instances::new(max_worlds, config.tick_rate, config.hit_checks)
             .with_noclip_lock(config.noclip_lock)
@@ -61,6 +62,7 @@ impl Server {
             .with_collision_improvements(config.collision_improvements)
             .with_lag_compensation(config.lag_compensation)
             .with_netcode_debug(config.netcode_debug)
+            .with_recordings(recordings)
             .with_backend(backend.clone())
             .with_proxy(proxy.clone()));
         Arc::new(Self { instances, backend, proxy, config, matchmaking_key, log, sessions: Default::default(), started: Instant::now(), listeners })
@@ -105,6 +107,11 @@ fn load_data(data: &Path) -> anyhow::Result<Vec<String>> {
     Ok(missing_collision)
 }
 
+fn open_recordings(log_dir: &Path, log: &EventLog) -> anyhow::Result<Option<game::recording::Recordings>> {
+    config::recordings(log_dir)?.map(|(directory, limit)| game::recording::Recordings::open(directory, limit, log.clone())).transpose()
+        .context("cannot keep match recordings")
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("peer") { return peer::run(std::env::args().skip(2)).await; }
@@ -131,8 +138,9 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
+    let log = EventLog::open_keeping(&log_dir, DEDICATED_ROTATED_FILES)?;
     let server = Server::new(config, local.matchmaking_key, local.max_worlds, backend::Backend::new(local.backend),
-        proxy::Proxy::new(local.proxy), EventLog::open_keeping(&log_dir, DEDICATED_ROTATED_FILES)?, listeners.clone());
+        proxy::Proxy::new(local.proxy), log.clone(), open_recordings(&log_dir, &log)?, listeners.clone());
     if !missing_collision.is_empty() {
         server.log.event("collision-missing", json!({"maps": missing_collision}));
     }

@@ -47,6 +47,8 @@ mod wolves;
 mod combat_fields;
 #[path = "instance_scoreboard.rs"]
 mod scoreboard;
+#[path = "instance_recording.rs"]
+mod taping;
 #[path = "instance_sim.rs"]
 pub mod sim;
 
@@ -153,6 +155,8 @@ pub struct Instances {
     backend: Option<crate::backend::Backend>,
     /// Proxy console client for reporting match late-join eligibility (None in headless/unit tests).
     proxy: Option<crate::proxy::Proxy>,
+    /// Where matches are recorded, if the host keeps recordings.
+    recordings: Option<Arc<super::recording::Recordings>>,
     /// Keep all-bot instances alive without human connections (used by the match simulator).
     headless: bool,
     next: AtomicU64,
@@ -182,7 +186,7 @@ struct Status {
 impl Instances {
     pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
         Self { limit, tick_rate, hit_checks, noclip_lock: HitChecks::Log, bots: None, bot_xp_multiplier: 0.25, collision_improvements: true,
-            lag_compensation: true, netcode_debug: false, backend: None, proxy: None, headless: false,
+            lag_compensation: true, netcode_debug: false, backend: None, proxy: None, recordings: None, headless: false,
             next: AtomicU64::new(1), running: Mutex::new(HashMap::new()) }
     }
 
@@ -225,6 +229,13 @@ impl Instances {
         self.proxy = Some(proxy);
         self
     }
+
+    pub fn with_recordings(mut self, recordings: Option<super::recording::Recordings>) -> Self {
+        self.recordings = recordings.map(Arc::new);
+        self
+    }
+
+    pub fn recordings(&self) -> Option<Arc<super::recording::Recordings>> { self.recordings.clone() }
 
     pub fn count(&self) -> usize {
         self.running.lock().expect("instances").len()
@@ -609,6 +620,7 @@ struct Instance {
     bomb: Option<bomb::Play>,
     escort: Option<super::escort::Escort>,
     weapon_drops: super::weapon_drops::WeaponDrops,
+    taping: taping::Taping,
     tick: Duration,
     status: Arc<Mutex<Status>>,
     log: EventLog,
@@ -630,7 +642,7 @@ impl Instance {
             hot_shot: rules.and_then(|rules| {
                 Some(super::hot_shot::HotShot::new(rules.hot_shot.as_ref()?, &loading?.lums, &loading?.power_ups))
             }),
-            bomb: plan.as_ref().and_then(bomb::Play::new), weapon_drops: Default::default(), tick, status, log, instances }
+            bomb: plan.as_ref().and_then(bomb::Play::new), weapon_drops: Default::default(), taping: Default::default(), tick, status, log, instances }
     }
 
     /// The seat of the member with this connection.

@@ -108,6 +108,7 @@ impl Instance {
         }
         self.share();
         self.announce_joins();
+        self.record_tick(now);
     }
 
     /// Tells everyone about the players who joined in progress and have spawned.
