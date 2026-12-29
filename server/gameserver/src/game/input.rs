@@ -1457,7 +1457,9 @@ mod tests {
 
     #[test]
     fn spawn_corrections_match_both_native_encoders_decoders_and_validators() {
-        let spawn = crate::content::get().practice_zone.spawn;
+        // The captures face the other way than the practice zone's own spawn.
+        let mut spawn = crate::content::get().practice_zone.spawn;
+        spawn.angle = 0.0;
         for (build, raw) in [(season2(), fixture!("season2-ack-history-reset-raw")),
                              (season3(), fixture!("season3-ack-history-reset-raw"))] {
             let event = Message::parse(&ack(build, LOCAL_PLAYER, Checkpoint { sequence: 1, clock: 199 },

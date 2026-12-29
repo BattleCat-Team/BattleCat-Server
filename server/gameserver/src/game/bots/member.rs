@@ -176,8 +176,8 @@ impl Member {
         let can_see = !gameplay.is_blinded(now) && player.alive();
         if !can_see { brain.clear_sight_cache(); }
         let spares_players = brain.drilling();
-        let enemies: Vec<Soldier> = scene.others.iter().filter(|other| other.team.is_some() && other.team != team
-            && !(other.player && spares_players)).map(|other| Soldier {
+        let (bystanders, enemies): (Vec<Soldier>, Vec<Soldier>) = scene.others.iter().filter(|other| other.team.is_some() && other.team != team)
+            .map(|other| Soldier {
             conn: other.conn,
             player: other.player,
             entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
@@ -189,7 +189,7 @@ impl Member {
             aegis: other.aegis,
             in_sight: can_see && other.alive && sees(brain, (conn, now), position, other, &attackers, kit.sonar_active, &in_sight),
             cloaked: other.cloaked && !other.revealed && !kit.sonar_active,
-        }).collect();
+        }).partition(|soldier| soldier.player && spares_players);
         let allies = || scene.others.iter().filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != conn);
         let hostile_devices = scene.devices.iter().filter(|device| device.team.is_some() && device.team != team)
             .map(|device| brain::HostileDevice {
@@ -207,7 +207,7 @@ impl Member {
             hurt_allies: allies().filter(|other| other.health_ratio < 0.75).map(|other| (other.position, other.health_ratio)).collect(),
             hostile_devices };
         let allies: Vec<[f32; 3]> = allies().map(|other| other.position).collect();
-        let world = brain::World { enemies: &enemies, allies: &allies, barriers: scene.barriers, forbidden_zones: scene.forbidden_zones,
+        let world = brain::World { enemies: &enemies, bystanders: &bystanders, allies: &allies, barriers: scene.barriers, forbidden_zones: scene.forbidden_zones,
             spawn_barriers: scene.spawn_barriers, cover: scene.cover, collision: scene.collision,
             navigation: plan.map_or_else(|| super::super::navigation::for_practice(build), |plan| super::super::navigation::for_map(build, plan.map)) };
         let records = brain.think(&me, &world, roam);

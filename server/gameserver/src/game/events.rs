@@ -810,7 +810,9 @@ mod tests {
     fn practice_positional_spawn_matches_both_original_codecs() {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
-        let spawn = crate::content::get().practice_zone.spawn;
+        // The capture faces the other way than the practice zone's own spawn.
+        let mut spawn = crate::content::get().practice_zone.spawn;
+        spawn.angle = 0.0;
         let raw = fixture!("practice-spawn-raw");
         let event = ExitAfterlife::parse(&raw).unwrap();
         assert_eq!(event, ExitAfterlife::spawn(LOCAL_PLAYER, spawn));

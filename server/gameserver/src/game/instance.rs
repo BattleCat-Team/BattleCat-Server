@@ -865,7 +865,7 @@ impl Instance {
                         Some((target, true, ..)) if observer_alive => Some(
                             if match collision {
                                 Some(collision) => sees(collision, &clouds, observer, target),
-                                None => plan.is_none() && [observer, target].iter().all(|&at| instance_ability_zone::near_hall(at, 0.))
+                                None => plan.is_none() && [observer, target].iter().all(|&at| instance_ability_zone::in_hall(at))
                                     && !smoked(&clouds, above(observer, EYE_HEIGHT), above(target, EYE_HEIGHT)),
                             } { team::VISIBLE } else { 0 }),
                         _ => None,
@@ -7888,7 +7888,7 @@ mod tests {
             let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
             instance.handle(Input::Client { conn: 1, event });
         };
-        // Shooting: both teams fight each other and spare the player between them.
+        // Shooting: both teams fight each other, and hurt only a player who stands in an enemy's line of fire.
         press(&mut instance);
         press(&mut instance);
         step(&mut instance, 30);
@@ -7896,7 +7896,19 @@ mod tests {
         let mut deaths = 0;
         for _ in 0..600 { step(&mut instance, 1); deaths += usize::from((1..7).any(|index| !player(&instance, index).1)); }
         assert!(deaths > 0, "the bots shoot each other");
-        assert!(player(&instance, 0).1);
+        let health = |instance: &Instance| instance.members[0].member.gameplay.as_ref().unwrap().player.health;
+        assert_eq!(health(&instance), 100., "away from the bots");
+        stand(&mut instance, [-752.4, 25.5, 232.]);
+        let (mut lowest, mut hits) = (100f32, Vec::new());
+        for tick in 0..1200 {
+            let before = health(&instance);
+            step(&mut instance, 1);
+            if health(&instance) < before { hits.push(tick * 33); }
+            lowest = lowest.min(health(&instance));
+        }
+        assert!((1. ..50.).contains(&lowest) && player(&instance, 0).1, "in front of an enemy: {lowest}");
+        assert!(hits.len() > 3 && hits.windows(2).filter(|pair| pair[1] - pair[0] < 400).count() * 4 < hits.len(), "single rounds: {hits:?}");
+        stand(&mut instance, HALL);
         // Running: three enemies on their rounds.
         press(&mut instance);
         step(&mut instance, 60);
@@ -7908,7 +7920,7 @@ mod tests {
             for (index, total) in travelled.iter_mut().enumerate() { *total += distance(player(&instance, index + 1).0, before[index]); }
         }
         assert!(travelled.iter().all(|&total| total > 25.), "{travelled:?}");
-        assert!((1..4).all(|index| instance_ability_zone::near_hall(player(&instance, index).0, 0.)));
+        assert!((1..4).all(|index| instance_ability_zone::in_hall(player(&instance, index).0)));
         // Skills: an enemy with its ability and one with its gadget.
         press(&mut instance);
         step(&mut instance, 60);
@@ -7927,7 +7939,9 @@ mod tests {
         assert_eq!(admin(&mut instance, "abilityzone", &["running"]).unwrap()["behaviour"], "running");
         assert!(super::super::admin::Command::parse("abilityzone", &["dancing"]).is_err());
         stand(&mut instance, crate::content::get().practice_zone.spawn.position);
-        step(&mut instance, 2);
+        step(&mut instance, 30);
+        assert_eq!(instance.members.len(), 4, "the bots stay for a moment");
+        step(&mut instance, 40);
         assert!(admin(&mut instance, "abilityzone", &["next"]).is_err(), "nobody is there");
         assert_eq!(instance.members.len(), 1, "the bots leave with the last player");
         assert!(instance.members[0].member.remotes.is_empty());

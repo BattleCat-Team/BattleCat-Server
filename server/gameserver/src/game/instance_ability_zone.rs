@@ -11,8 +11,8 @@ use crate::{content::{Spawn, in_prism}, wire::{IdTable, Writer}};
 const HALL: [[f32; 2]; 2] = [[-767., 224.], [-735., 274.]];
 /// Feet heights that count as inside; the walkways of the neighbouring areas lie in this range too.
 const HEIGHTS: [f32; 2] = [20., 45.];
-/// The bots stay until every player is this far outside the hall. The Practice spawn is farther away.
-const LEAVE_MARGIN: f32 = 10.;
+/// The bots stay this long after the last player left, so that nobody at the area's edge makes them come and go.
+const LEAVE_AFTER: Duration = Duration::from_secs(2);
 const RESPAWN_MS: u64 = 3000;
 const FLOOR: f32 = 25.5;
 /// The script's volume, which owns what the HUD shows of the area.
@@ -20,13 +20,9 @@ const VOLUME: Id = Id { low: 0x93D8_B0CA_61D6_F64C, high: 0x000A_E237_924A_C2F6 
 /// The HUD's data of this area among the Practice Zone's stations.
 const STATION: i32 = 1;
 const ENTRY_SOUND: Id = Id { low: 0x478A_CDB0_A300_F653, high: 0x7FE9_57BF_9BAE_A3BD };
-/// The volume whose visitors see the area's HUD and hear its voice (`Vol_TeamZone02`): origin, height and points.
+/// The volume whose visitors get the bots, see the area's HUD and hear its voice (`Vol_TeamZone02`): origin, height and points.
 const HUD_AREA: ([f32; 3], f32, [[f32; 2]; 8]) = ([-749.84, 24.08, 243.01], 11., [[-15.33, -20.29], [17.22, -21.05], [18.74, -0.16],
     [18.06, 8.68], [9.17, 15.31], [-11.35, 15.41], [-17.72, 9.34], [-19.61, -5.32]]);
-/// The volume whose visitors get bots (`Vol_TeamZone01x`), which reaches into the entrance.
-const BOT_AREA: ([f32; 3], f32, [[f32; 2]; 19]) = ([-749.65, 22., 238.9], 13., [[-23.33, -20.77], [-1.81, -22.07], [23.1, -23.12],
-    [18.26, 6.26], [15.32, 18.12], [8.46, 18.38], [6.47, 27.96], [5.62, 32.74], [1.92, 32.14], [1.82, 33.94], [-2.13, 33.92],
-    [-2.98, 32.62], [-5.25, 31.87], [-7.44, 26.69], [-7.65, 18.98], [-10.77, 19.47], [-14., 15.98], [-18.69, 9.3], [-23.33, -20.77]]);
 /// The clients no longer load the area's own switch (2736B36561FBF9F4000B963528F592A4). The one of the Firing Range next door
 /// reaches the area from there.
 const SWITCH: Id = CHALLENGE_SWITCH;
@@ -96,31 +92,25 @@ const RUNS: [[[f32; 2]; 3]; 3] = [[[-750.6, 239.8], [-743., 237.7], [-757.6, 237
 /// had abilities land. A gadget flies about ten metres.
 const CASTERS: [([f32; 2], [f32; 2], ForceUse); 2] = [([-758.5, 234.], [-750.5, 232.8], ForceUse::Ability),
     ([-742.5, 233.6], [-752.5, 232.8], ForceUse::Gadget)];
-/// The share of its damage a bot does to another one, so that they fight for a while.
-const SPARRING_DAMAGE: f32 = 0.1;
-
 /// The area's state in a Practice world.
 #[derive(Debug, Default)]
 pub(super) struct AbilityZone {
     behaviour: Behaviour,
     touched_at: Option<Instant>,
+    /// When a player was last there.
+    visited_at: Option<Instant>,
     /// Players inside: their connection, and when the voice next tells them about the switch.
     visitors: Vec<(usize, Option<Instant>)>,
 }
 
-fn in_hud_area(at: [f32; 3]) -> bool {
+fn in_area(at: [f32; 3]) -> bool {
     let (origin, height, points) = HUD_AREA;
     in_prism(at, origin, height, &points)
 }
 
-fn in_bot_area(at: [f32; 3]) -> bool {
-    let (origin, height, points) = BOT_AREA;
-    in_prism(at, origin, height, &points)
-}
-
-/// Whether feet at this place are in the hall or within `margin` of it.
-pub(super) fn near_hall([x, y, z]: [f32; 3], margin: f32) -> bool {
-    let within = |at: f32, axis: usize| (HALL[0][axis] - margin..=HALL[1][axis] + margin).contains(&at);
+/// Whether feet at this place are in the hall.
+pub(super) fn in_hall([x, y, z]: [f32; 3]) -> bool {
+    let within = |at: f32, axis: usize| (HALL[0][axis]..=HALL[1][axis]).contains(&at);
     (HEIGHTS[0]..=HEIGHTS[1]).contains(&y) && within(x, 0) && within(z, 1)
 }
 
@@ -173,30 +163,31 @@ impl Instance {
         if !self.is_practice() { return; }
         self.greet_ability_visitors();
         let staffed = self.members.iter().any(|seat| seat.member.brain.is_some());
-        // Bots that are there stay until everyone is clear of the hall, so nobody at its edge makes them come and go.
-        let near = |at| if staffed { near_hall(at, LEAVE_MARGIN) } else { in_bot_area(at) };
-        match self.ability_visitors(near).first().map(|&index| self.members[index].member.build) {
+        let now = crate::game::time::now();
+        let visitor = self.ability_visitors().first().map(|&index| self.members[index].member.build);
+        if visitor.is_some() { self.ability_zone.visited_at = Some(now); }
+        match visitor {
             Some(build) if !staffed => {
                 self.ability_zone.behaviour = Behaviour::default();
                 self.add_ability_bots(build);
             }
             Some(_) => self.respawn_ability_bots(),
-            None if staffed => self.remove_ability_bots(),
+            None if staffed && self.ability_zone.visited_at.is_none_or(|at| now >= at + LEAVE_AFTER) => self.remove_ability_bots(),
             None => {}
         }
     }
 
-    /// The seats of the players who get the area's bots and are at a place that `there` accepts.
-    fn ability_visitors(&self, there: impl Fn([f32; 3]) -> bool) -> Vec<usize> {
+    /// The seats of the players in the area who get its bots.
+    fn ability_visitors(&self) -> Vec<usize> {
         self.members.iter().enumerate().filter(|(_, seat)| seat.member.playing() && seat.member.gameplay.as_ref()
-            .is_some_and(|gameplay| gameplay.wants_ability_bots() && there(gameplay.player.position.position)))
+            .is_some_and(|gameplay| gameplay.wants_ability_bots() && in_area(gameplay.player.position.position)))
             .map(|(index, _)| index).collect()
     }
 
     /// The HUD, sound and voice of a player who comes in, and later the voice's hint about the switch.
     fn greet_ability_visitors(&mut self) {
         let now = crate::game::time::now();
-        let inside = self.ability_visitors(in_hud_area);
+        let inside = self.ability_visitors();
         let behaviour = self.ability_zone.behaviour;
         for (index, seat) in self.members.iter_mut().enumerate().filter(|(_, seat)| seat.member.brain.is_none()) {
             let member = &mut seat.member;
@@ -230,10 +221,14 @@ impl Instance {
         self.ability_zone.visitors.retain(|&(conn, _)| members.iter().any(|seat| seat.member.conn() == conn));
     }
 
-    /// The damage of a hit in this world: the area's bots go easy on each other.
+    /// The damage of a hit in this world: a sparring bot leaves a player in its line of fire the last bit of health.
     pub(super) fn spared_damage(&self, shooter: usize, victim: usize, amount: f32) -> f32 {
-        let sparring = self.is_practice() && [shooter, victim].iter().all(|&index| self.members[index].member.brain.is_some());
-        if sparring { amount * SPARRING_DAMAGE } else { amount }
+        let (shooter, victim) = (&self.members[shooter].member, &self.members[victim].member);
+        let sparring = shooter.brain.as_ref().is_some_and(|brain| brain.sparring());
+        match &victim.gameplay {
+            Some(gameplay) if sparring && victim.brain.is_none() => amount.min((gameplay.player.health - 1.).max(0.)),
+            _ => amount,
+        }
     }
 
     /// A client's use of a prop; the area's switch changes the behaviour.
@@ -248,7 +243,7 @@ impl Instance {
     }
 
     fn touch_ability_switch(&mut self, index: usize) {
-        if !self.ability_visitors(in_hud_area).contains(&index) { return; }
+        if !self.ability_visitors().contains(&index) { return; }
         let now = crate::game::time::now();
         let rested = self.ability_zone.touched_at.replace(now).is_none_or(|at| now >= at + SWITCH_REST);
         let conn = self.members[index].member.conn();
@@ -329,12 +324,12 @@ mod tests {
     #[test]
     fn the_hall_is_apart_from_the_practice_spawn() {
         // Feet in the hallways to the Assault Course and the Firing Range.
-        for hallway in [[-733., 25., 266.], [-767., 25., 266.], [-730., 25., 258.], [-770., 25., 258.]] { assert!(!in_hud_area(hallway) && !in_bot_area(hallway)); }
-        assert!(in_hud_area([-750., 25.5, 250.]) && in_bot_area([-750., 25., 262.]) && !in_hud_area([-750., 25., 262.]));
-        assert!(!near_hall(crate::content::get().practice_zone.spawn.position, LEAVE_MARGIN));
+        for hallway in [[-733., 25., 266.], [-767., 25., 266.], [-730., 25., 258.], [-770., 25., 258.]] { assert!(!in_area(hallway)); }
+        assert!(in_area([-750., 25.5, 250.]) && !in_area([-750., 25., 262.]));
+        assert!(!in_hall(crate::content::get().practice_zone.spawn.position));
         let mut behaviour = Behaviour::default();
         for _ in 0..4 {
-            assert!(behaviour.bots().iter().all(|(_, spawn, _)| near_hall(spawn.position, 0.)));
+            assert!(behaviour.bots().iter().all(|(_, spawn, _)| in_hall(spawn.position)));
             behaviour = behaviour.next();
         }
         assert_eq!(behaviour, Behaviour::Static, "the switch goes round");

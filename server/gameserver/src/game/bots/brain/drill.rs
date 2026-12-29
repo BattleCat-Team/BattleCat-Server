@@ -5,6 +5,8 @@ use super::*;
 /// How long a caster waits before each use, and before the first.
 const CAST_EVERY_MS: u64 = 5000;
 const FIRST_CAST_MS: u64 = 1500;
+/// A sparring bot fires single rounds this far apart at least, so that full damage leaves time to try something out.
+pub(super) const SPAR_EVERY_MS: u64 = 500;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Drill {
@@ -29,7 +31,8 @@ impl Brain {
     /// Whether the bot leaves the players alone.
     pub fn drilling(&self) -> bool { self.drill.is_some() }
 
-    pub(super) fn sparring(&self) -> bool { self.drill == Some(Drill::Spar) }
+    /// Whether the bot shoots at the other team's bots.
+    pub fn sparring(&self) -> bool { self.drill == Some(Drill::Spar) }
 
     /// Follows the drill in place of the bot's own decisions; false for one that has it fight.
     pub(super) fn follow_drill(&mut self, me: &Me, world: &World, roam: &mut Roam) -> bool {
