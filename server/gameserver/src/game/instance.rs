@@ -7829,7 +7829,7 @@ mod tests {
         stand(&mut instance, HALL);
         instance.members[0].member.gameplay.as_mut().unwrap().player.health = 100.;
 
-        // The client's use of the counter: agent, prop, component, state.
+        // The client's use of the switch: agent, prop, component, state.
         let press = |instance: &mut Instance| {
             let mut w = crate::wire::Writer::default();
             w.raw_id(LOCAL_PLAYER);

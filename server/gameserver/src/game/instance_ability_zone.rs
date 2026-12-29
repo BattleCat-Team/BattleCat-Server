@@ -1,10 +1,11 @@
 //! The Practice Zone's closed "Abilities & Ultras" area, as `scr_trainingfield_TeamZone` ran it: bots appear while a player
-//! is there, and the counter in the middle switches what they do. The clients no longer load that script, so the world does
+//! is there, and a key switches what they do. The clients no longer load that script, so the world does
 //! all of it. The script's spawn points are not in the clients' data either; where the aim targets do not give a place away,
 //! the bots stand where their behaviour works.
 use super::*;
-use super::super::{bots::{Drill, ForceUse}, data_storage::{self, Item, Value}, events, match_info::{self, AbilityZoneNotice}, team::Team};
-use crate::{content::Spawn, wire::IdTable};
+use super::super::{bots::{Drill, ForceUse}, data_storage::{self, Item, Value}, events, match_info::{self, AbilityZoneNotice}, team::Team,
+    zone_control};
+use crate::{content::{Spawn, in_prism}, wire::{IdTable, Writer}};
 
 /// The hall's floor: the lowest and highest x and z.
 const HALL: [[f32; 2]; 2] = [[-767., 224.], [-735., 274.]];
@@ -19,21 +20,23 @@ const VOLUME: Id = Id { low: 0x93D8_B0CA_61D6_F64C, high: 0x000A_E237_924A_C2F6 
 /// The HUD's data of this area among the Practice Zone's stations.
 const STATION: i32 = 1;
 const ENTRY_SOUND: Id = Id { low: 0x478A_CDB0_A300_F653, high: 0x7FE9_57BF_9BAE_A3BD };
-/// The counter and the button on it.
-const SWITCH_PROPS: [Id; 2] = [Id { low: 0x2736_B365_61FB_F9F4, high: 0x000B_9635_28F5_92A4 },
-    Id { low: 0x416E_63E4_6334_5A43, high: 0x001F_9175_1EE6_17F4 }];
-/// The counter's middle, how far its sides reach from there and its feet and top.
-const COUNTER: [f32; 2] = [-751.3, 242.4];
-const COUNTER_REACH: f32 = 1.8;
-const COUNTER_HEIGHTS: [f32; 2] = [23.8, 27.2];
-/// The switch rests until nobody has touched it this long: one hold, burst or press switches once.
+/// The volume whose visitors see the area's HUD and hear its voice (`Vol_TeamZone02`): origin, height and points.
+const HUD_AREA: ([f32; 3], f32, [[f32; 2]; 8]) = ([-749.84, 24.08, 243.01], 11., [[-15.33, -20.29], [17.22, -21.05], [18.74, -0.16],
+    [18.06, 8.68], [9.17, 15.31], [-11.35, 15.41], [-17.72, 9.34], [-19.61, -5.32]]);
+/// The volume whose visitors get bots (`Vol_TeamZone01x`), which reaches into the entrance.
+const BOT_AREA: ([f32; 3], f32, [[f32; 2]; 19]) = ([-749.65, 22., 238.9], 13., [[-23.33, -20.77], [-1.81, -22.07], [23.1, -23.12],
+    [18.26, 6.26], [15.32, 18.12], [8.46, 18.38], [6.47, 27.96], [5.62, 32.74], [1.92, 32.14], [1.82, 33.94], [-2.13, 33.92],
+    [-2.98, 32.62], [-5.25, 31.87], [-7.44, 26.69], [-7.65, 18.98], [-10.77, 19.47], [-14., 15.98], [-18.69, 9.3], [-23.33, -20.77]]);
+/// The invisible prop in the middle that takes the scoreboard key of players within 20 metres, once the world enables it.
+const SWITCH: Id = Id { low: 0x2736_B365_61FB_F9F4, high: 0x000B_9635_28F5_92A4 };
+/// The switch rests until nobody has touched it this long: one press switches once.
 const SWITCH_REST: Duration = Duration::from_millis(500);
 const REMINDER: Duration = Duration::from_secs(60);
 
-/// What the area's bots do, in the order the counter switches through.
+/// What the area's bots do, in the order the key switches through.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Behaviour {
-    /// Three enemies stand and look at the counter.
+    /// Three enemies stand and look at the middle.
     #[default]
     Static,
     /// Both teams shoot at each other.
@@ -100,8 +103,14 @@ pub(super) struct AbilityZone {
     visitors: Vec<(usize, Option<Instant>)>,
 }
 
-fn on_counter([x, y, z]: [f32; 3]) -> bool {
-    (COUNTER_HEIGHTS[0]..=COUNTER_HEIGHTS[1]).contains(&y) && (x - COUNTER[0]).hypot(z - COUNTER[1]) <= COUNTER_REACH
+fn in_hud_area(at: [f32; 3]) -> bool {
+    let (origin, height, points) = HUD_AREA;
+    in_prism(at, origin, height, &points)
+}
+
+fn in_bot_area(at: [f32; 3]) -> bool {
+    let (origin, height, points) = BOT_AREA;
+    in_prism(at, origin, height, &points)
 }
 
 /// Whether feet at this place are in the hall or within `margin` of it.
@@ -110,9 +119,14 @@ pub(super) fn near_hall([x, y, z]: [f32; 3], margin: f32) -> bool {
     (HEIGHTS[0]..=HEIGHTS[1]).contains(&y) && within(x, 0) && within(z, 1)
 }
 
+/// Tells the HUD whether the player is inside, and lets the switch take their key.
 fn show_area(build: &crate::build::Build, inside: bool, ids: &IdTable) -> Vec<u8> {
     let fields = [("myIsPlayerInsideZone", Value::Bool(inside)), ("myButtonAction", Value::Text("UIScoreboardInGame"))];
-    data_storage::update(build, VOLUME, &[Item { kind: STATION, fields: &fields }], ids)
+    let mut frames = data_storage::update(build, VOLUME, &[Item { kind: STATION, fields: &fields }], ids);
+    let mut w = Writer::with_ids(ids);
+    zone_control::write_components(&mut w, &[(SWITCH, 0, inside)]);
+    frames.extend(w.into_message(build.events.object_state));
+    frames
 }
 
 impl Instance {
@@ -125,7 +139,9 @@ impl Instance {
         if !self.is_practice() { return; }
         self.greet_ability_visitors();
         let staffed = self.members.iter().any(|seat| seat.member.brain.is_some());
-        match self.ability_visitors(if staffed { LEAVE_MARGIN } else { 0. }).first().map(|&index| self.members[index].member.build) {
+        // Bots that are there stay until everyone is clear of the hall, so nobody at its edge makes them come and go.
+        let near = |at| if staffed { near_hall(at, LEAVE_MARGIN) } else { in_bot_area(at) };
+        match self.ability_visitors(near).first().map(|&index| self.members[index].member.build) {
             Some(build) if !staffed => {
                 self.ability_zone.behaviour = Behaviour::default();
                 self.add_ability_bots(build);
@@ -136,17 +152,17 @@ impl Instance {
         }
     }
 
-    /// The seats of the players within `margin` of the hall who get its bots.
-    fn ability_visitors(&self, margin: f32) -> Vec<usize> {
+    /// The seats of the players who get the area's bots and are at a place that `there` accepts.
+    fn ability_visitors(&self, there: impl Fn([f32; 3]) -> bool) -> Vec<usize> {
         self.members.iter().enumerate().filter(|(_, seat)| seat.member.playing() && seat.member.gameplay.as_ref()
-            .is_some_and(|gameplay| gameplay.wants_ability_bots() && near_hall(gameplay.player.position.position, margin)))
+            .is_some_and(|gameplay| gameplay.wants_ability_bots() && there(gameplay.player.position.position)))
             .map(|(index, _)| index).collect()
     }
 
     /// The HUD, sound and voice of a player who comes in, and later the voice's hint about the switch.
     fn greet_ability_visitors(&mut self) {
         let now = crate::game::time::now();
-        let inside = self.ability_visitors(0.);
+        let inside = self.ability_visitors(in_hud_area);
         for (index, seat) in self.members.iter_mut().enumerate().filter(|(_, seat)| seat.member.brain.is_none()) {
             let member = &mut seat.member;
             let (build, conn) = (member.build, member.conn());
@@ -155,7 +171,7 @@ impl Instance {
             match (inside.contains(&index), known) {
                 (true, None) => {
                     self.ability_zone.visitors.push((conn, Some(now + REMINDER)));
-                    frames.extend(events::announce(build, &mut member.ids, &[VOLUME, ENTRY_SOUND]));
+                    frames.extend(events::announce(build, &mut member.ids, &[VOLUME, ENTRY_SOUND, SWITCH]));
                     frames.extend(show_area(build, true, &member.ids));
                     frames.extend(events::agent_audio(build, LOCAL_PLAYER, ENTRY_SOUND, &member.ids));
                     frames.extend(match_info::ability_zone_notification(build, &member.ids, AbilityZoneNotice::Entered));
@@ -179,23 +195,15 @@ impl Instance {
         self.ability_zone.visitors.retain(|&(conn, _)| members.iter().any(|seat| seat.member.conn() == conn));
     }
 
-    /// A client's use of a prop; the counter's switches the behaviour.
+    /// A client's use of a prop; the area's switch changes the behaviour.
     pub(super) fn ability_zone_interaction(&mut self, index: usize, body: &[u8]) {
         let Ok((prop, _)) = super::super::bomb::Bomb::read_interaction(body) else { return };
         self.log.event("practice-interaction", json!({"instance": self.id, "conn": self.members[index].member.conn(), "prop": prop.to_guid()}));
-        if SWITCH_PROPS.contains(&prop) { self.touch_ability_switch(index); }
-    }
-
-    /// A shot at the counter switches too, also for clients that offer no interaction there.
-    pub(super) fn shoot_ability_switch(&mut self, index: usize, shots: &[super::super::gameplay::AcceptedShot]) {
-        if !self.is_practice() || self.members[index].member.brain.is_some() { return; }
-        let hit = shots.iter().any(|shot| shot.action.rays.iter().any(|ray| on_counter(ray.end))
-            || shot.action.hits.iter().any(|hit| SWITCH_PROPS.contains(&hit.entity) || on_counter(hit.impact)));
-        if hit { self.touch_ability_switch(index); }
+        if prop == SWITCH { self.touch_ability_switch(index); }
     }
 
     fn touch_ability_switch(&mut self, index: usize) {
-        if !self.ability_visitors(0.).contains(&index) { return; }
+        if !self.ability_visitors(in_hud_area).contains(&index) { return; }
         let now = crate::game::time::now();
         let rested = self.ability_zone.touched_at.replace(now).is_none_or(|at| now >= at + SWITCH_REST);
         let conn = self.members[index].member.conn();
@@ -270,10 +278,13 @@ mod tests {
 
     #[test]
     fn the_hall_is_apart_from_the_practice_spawn() {
+        // Feet in the hallways to the Assault Course and the Firing Range.
+        for hallway in [[-733., 25., 266.], [-767., 25., 266.], [-730., 25., 258.], [-770., 25., 258.]] { assert!(!in_hud_area(hallway) && !in_bot_area(hallway)); }
+        assert!(in_hud_area([-750., 25.5, 250.]) && in_bot_area([-750., 25., 262.]) && !in_hud_area([-750., 25., 262.]));
         assert!(!near_hall(crate::content::get().practice_zone.spawn.position, LEAVE_MARGIN));
         let mut behaviour = Behaviour::default();
         for _ in 0..4 {
-            assert!(behaviour.bots().iter().all(|(_, spawn, _)| near_hall(spawn.position, 0.) && !on_counter(spawn.position)));
+            assert!(behaviour.bots().iter().all(|(_, spawn, _)| near_hall(spawn.position, 0.)));
             behaviour = behaviour.next();
         }
         assert_eq!(behaviour, Behaviour::Static, "the switch goes round");

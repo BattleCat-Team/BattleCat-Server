@@ -1109,21 +1109,24 @@ impl PracticeVolume {
     pub fn contains(&self, position: [f32; 3]) -> bool {
         match self {
             Self::Box { center, size } => (0..3).all(|axis| (position[axis] - center[axis]).abs() <= size[axis] * 0.5),
-            Self::Polygon { origin, height, points } => {
-                if position[1] < origin[1] || position[1] > origin[1] + height { return false; }
-                let [x, z] = [position[0] - origin[0], position[2] - origin[2]];
-                let mut inside = false;
-                let mut a = points.last().expect("validated polygon");
-                for b in points {
-                    if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
-                        inside = !inside;
-                    }
-                    a = b;
-                }
-                inside
-            }
+            Self::Polygon { origin, height, points } => in_prism(position, *origin, *height, points),
         }
     }
+}
+
+/// Whether `position` lies in the upright prism over a polygon, whose points are x and z from `origin`.
+pub fn in_prism(position: [f32; 3], origin: [f32; 3], height: f32, points: &[[f32; 2]]) -> bool {
+    if position[1] < origin[1] || position[1] > origin[1] + height { return false; }
+    let [x, z] = [position[0] - origin[0], position[2] - origin[2]];
+    let mut inside = false;
+    let mut a = points.last().expect("validated polygon");
+    for b in points {
+        if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        a = b;
+    }
+    inside
 }
 
 /// An ability, ultimate or gadget. Unknown modules and unreconstructed mechanics are absent.

@@ -302,10 +302,7 @@ impl Instance {
         }
         let (late, shots): (Vec<_>, Vec<_>) = gameplay.take_shots().into_iter().partition(|shot| shot.late.is_some());
         for shot in late { self.damage_players(index, &shot); }
-        if !shots.is_empty() {
-            self.hear_shots(index, &shots);
-            self.shoot_ability_switch(index, &shots);
-        }
+        if !shots.is_empty() { self.hear_shots(index, &shots); }
         for shot in shots {
             self.damage_deployments(index, &shot);
             self.damage_field_objects(index, &shot);
