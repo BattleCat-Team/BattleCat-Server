@@ -3,8 +3,8 @@
 //! all of it. The script's spawn points are not in the clients' data either; where the aim targets do not give a place away,
 //! the bots stand where their behaviour works.
 use super::*;
-use super::super::{bots::{Drill, ForceUse}, data_storage::{self, Item, Value}, events, match_info::{self, AbilityZoneNotice}, team::Team,
-    zone_control};
+use super::super::{bots::{Drill, ForceUse}, data_storage::{self, Item, Value}, events, match_info::{self, PracticeNotice, PracticePlace}, team::Team,
+    practice_courses::CHALLENGE_SWITCH, zone_control};
 use crate::{content::{Spawn, in_prism}, wire::{IdTable, Writer}};
 
 /// The hall's floor: the lowest and highest x and z.
@@ -27,10 +27,9 @@ const HUD_AREA: ([f32; 3], f32, [[f32; 2]; 8]) = ([-749.84, 24.08, 243.01], 11.,
 const BOT_AREA: ([f32; 3], f32, [[f32; 2]; 19]) = ([-749.65, 22., 238.9], 13., [[-23.33, -20.77], [-1.81, -22.07], [23.1, -23.12],
     [18.26, 6.26], [15.32, 18.12], [8.46, 18.38], [6.47, 27.96], [5.62, 32.74], [1.92, 32.14], [1.82, 33.94], [-2.13, 33.92],
     [-2.98, 32.62], [-5.25, 31.87], [-7.44, 26.69], [-7.65, 18.98], [-10.77, 19.47], [-14., 15.98], [-18.69, 9.3], [-23.33, -20.77]]);
-/// An invisible prop that takes the scoreboard key of players within 50 metres, once the world enables it. The clients no longer
-/// load the area's own one (2736B36561FBF9F4000B963528F592A4). This one starts the challenges of the station next door, which
-/// this server does not run, and reaches the area from there.
-const SWITCH: Id = Id { low: 0x93D8_B0CA_6185_411A, high: 0x000A_AE6A_9C1F_9382 };
+/// The clients no longer load the area's own switch (2736B36561FBF9F4000B963528F592A4). The one of the Firing Range next door
+/// reaches the area from there.
+const SWITCH: Id = CHALLENGE_SWITCH;
 /// The switch rests until nobody has touched it this long: one press switches once.
 const SWITCH_REST: Duration = Duration::from_millis(500);
 const REMINDER: Duration = Duration::from_secs(60);
@@ -182,13 +181,13 @@ impl Instance {
                     frames.extend(events::announce(build, &mut member.ids, &[VOLUME, ENTRY_SOUND, SWITCH]));
                     frames.extend(show_area(build, true, behaviour, &member.ids));
                     frames.extend(events::agent_audio(build, LOCAL_PLAYER, ENTRY_SOUND, &member.ids));
-                    frames.extend(match_info::ability_zone_notification(build, &member.ids, AbilityZoneNotice::Entered));
+                    frames.extend(match_info::practice_notification(build, &member.ids, PracticeNotice::Started, PracticePlace::AbilityArea));
                 }
                 (true, Some(visitor)) => {
                     let remind_at = &mut self.ability_zone.visitors[visitor].1;
                     if remind_at.is_some_and(|at| now >= at) {
                         *remind_at = Some(now + REMINDER);
-                        frames.extend(match_info::ability_zone_notification(build, &member.ids, AbilityZoneNotice::SwitchReminder));
+                        frames.extend(match_info::practice_notification(build, &member.ids, PracticeNotice::Reminder, PracticePlace::AbilityArea));
                     }
                 }
                 (false, Some(visitor)) => {
@@ -213,6 +212,10 @@ impl Instance {
     pub(super) fn ability_zone_interaction(&mut self, index: usize, body: &[u8]) {
         let Ok((prop, _)) = super::super::bomb::Bomb::read_interaction(body) else { return };
         self.log.event("practice-interaction", json!({"instance": self.id, "conn": self.members[index].member.conn(), "prop": prop.to_guid()}));
+        let member = &mut self.members[index].member;
+        let now = member.server_clock();
+        let frames = member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.use_station(member.build, &mut member.ids, prop, now));
+        if !frames.is_empty() { self.members[index].send(("practice-station", frames), &self.log); }
         if prop == SWITCH { self.touch_ability_switch(index); }
     }
 

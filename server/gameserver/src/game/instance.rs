@@ -4910,7 +4910,7 @@ fn escort_spawn(escort: &super::escort::Escort, plan: super::match_world::Plan, 
     sector[random_index(sector.len())]
 }
 
-fn random_index(len: usize) -> usize {
+pub(super) fn random_index(len: usize) -> usize {
     use ring::rand::SecureRandom;
     let mut bytes = [0; 4];
     ring::rand::SystemRandom::new().fill(&mut bytes).expect("the system random source");

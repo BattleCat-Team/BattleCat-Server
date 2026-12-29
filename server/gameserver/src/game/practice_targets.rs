@@ -11,6 +11,11 @@ pub struct Targets {
     stats: Stats,
     /// Targets shot down since the last `take_kills`.
     kills: u32,
+    /// Silhouettes shot down since the last `take_silhouettes_felled`.
+    silhouettes_felled: u32,
+    /// The challenge decides which silhouettes stand; the last one it chose.
+    held: bool,
+    chosen: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +73,7 @@ impl Targets {
         });
         self.targets = classic.chain(silhouettes).collect();
         self.stats = Stats::default();
+        (self.held, self.chosen, self.silhouettes_felled) = (false, None, 0);
         let mut frames = events::announce(build, ids, &build.practice.range_targets);
         for target in &self.targets {
             frames.extend(events::announce(build, ids, &[target.entity, target.definition.npc, target.definition.faction, target.prop]));
@@ -99,6 +105,58 @@ impl Targets {
             }
         }
         frames
+    }
+
+    pub fn take_silhouettes_felled(&mut self) -> u32 { std::mem::take(&mut self.silhouettes_felled) }
+
+    /// Lays all silhouettes down until the challenge stands one up.
+    pub fn hold_silhouettes(&mut self, build: &Build, ids: &IdTable, clock: i64) -> Vec<u8> {
+        (self.held, self.silhouettes_felled) = (true, 0);
+        self.move_silhouettes(build, ids, clock, false, |_| true)
+    }
+
+    /// Ends the challenge: all silhouettes stand again and come back by themselves.
+    pub fn release_silhouettes(&mut self, build: &Build, ids: &IdTable, clock: i64) -> Vec<u8> {
+        self.held = false;
+        self.move_silhouettes(build, ids, clock, true, |_| true)
+    }
+
+    /// Stands up a random silhouette other than the last one.
+    pub fn stand_random_silhouette(&mut self, build: &Build, ids: &IdTable, clock: i64) -> Vec<u8> {
+        let silhouettes: Vec<usize> = (0..self.targets.len()).filter(|&index| !self.targets[index].classic).collect();
+        if silhouettes.is_empty() { return Vec::new(); }
+        let mut pick = super::instance::random_index(silhouettes.len());
+        if self.chosen == Some(silhouettes[pick]) { pick = (pick + 1) % silhouettes.len(); }
+        self.chosen = Some(silhouettes[pick]);
+        self.move_silhouettes(build, ids, clock, true, |index| index == silhouettes[pick])
+    }
+
+    fn move_silhouettes(&mut self, build: &Build, ids: &IdTable, clock: i64, up: bool, which: impl Fn(usize) -> bool) -> Vec<u8> {
+        let mut frames = Vec::new();
+        let mut moved = Vec::new();
+        for (_, target) in self.targets.iter_mut().enumerate().filter(|(index, target)| !target.classic && which(*index)) {
+            target.reset_at = None;
+            target.first_hit = None;
+            target.bullets = 0;
+            let health = if up { target.definition.max_health } else { 0 };
+            if target.health == health as f32 { continue; }
+            target.health = health as f32;
+            frames.extend(events::health_snapshot(build, target.entity, clock, health, ids));
+            moved.push(target.prop);
+        }
+        frames.extend(object_state::prop_inputs(build, &moved, &[(107, up)], ids));
+        frames
+    }
+
+    #[cfg(test)]
+    pub fn standing_silhouettes(&self) -> Vec<usize> {
+        (0..self.targets.len()).filter(|&index| !self.targets[index].classic && self.targets[index].health > 0.).collect()
+    }
+
+    #[cfg(test)]
+    pub fn fell(&mut self, index: usize) {
+        self.targets[index].health = 0.;
+        self.silhouettes_felled += 1;
     }
 
     pub fn take_kills(&mut self) -> u32 { std::mem::take(&mut self.kills) }
@@ -159,7 +217,9 @@ impl Targets {
             if target.health == 0. {
                 let source = if part == TargetPart::Head { build.event_sources.headshot_kill } else { 0 };
                 frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, savior: false, objective: None, target: target.entity, source, clock }, now, ids));
-                target.reset_at = Some(now + target.definition.reset_ms);
+                let challenge = self.held && !target.classic;
+                if !target.classic { self.silhouettes_felled += 1; }
+                target.reset_at = (!challenge).then(|| now + target.definition.reset_ms);
                 frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, false)], ids));
                 if record_stats {
                     self.stats.ttk = now.saturating_sub(first_hit) as f32 / 1000.;

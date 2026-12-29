@@ -289,23 +289,30 @@ fn notification(opcode: u16, ids: &IdTable, kind: i32, agent: Id, entity: Id, va
     w.into_message(opcode)
 }
 
-/// What the Practice Zone's voice says about the "Abilities & Ultras" area.
+/// What a visitor of a Practice Zone place did, which the zone's voice comments on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AbilityZoneNotice {
-    /// A player came in (`PZ_AbilityUltraEntry`).
-    Entered,
-    /// The player has not changed the bots' behaviour for a while (`PZ_BotSwitch`).
-    SwitchReminder,
+pub(super) enum PracticeNotice {
+    /// Came into the place or began its run.
+    Started = 87, // InteractionStarted
+    Reminder = 88, // InteractionReminder
+    Abandoned = 89, // InteractionAbandoned
+    Completed = 90, // InteractionComplete
 }
 
-pub(super) fn ability_zone_notification(build: &Build, ids: &IdTable, notice: AbilityZoneNotice) -> Vec<u8> {
-    const AREA: i32 = 3;
+/// The places as the original scripts number them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PracticePlace {
+    FiringRange = 0,
+    RangeChallenge = 1,
+    /// Its `Reminder` greets whoever comes in (`Vol_AssaultEntryTrigger`).
+    AssaultCourse = 2,
+    /// Its `Reminder` explains the switch (`PZ_BotSwitch`).
+    AbilityArea = 3,
+}
+
+pub(super) fn practice_notification(build: &Build, ids: &IdTable, notice: PracticeNotice, place: PracticePlace) -> Vec<u8> {
     let Some(opcode) = build.events.game_mode_notification else { return Vec::new() };
-    let kind = match notice {
-        AbilityZoneNotice::Entered => 87, // InteractionStarted
-        AbilityZoneNotice::SwitchReminder => 88, // InteractionReminder
-    };
-    notification(opcode, ids, kind, Id::NULL, Id::NULL, AREA)
+    notification(opcode, ids, notice as i32, Id::NULL, Id::NULL, place as i32)
 }
 
 /// Hot Shot's notifications (`TrophyHunter_*`), which its HUD lists and voices.
