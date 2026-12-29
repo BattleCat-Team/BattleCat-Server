@@ -165,7 +165,7 @@ impl Member {
         gameplay.on_teleport_finished();
         gameplay.on_spawn_completed(build, &self.ids);
         if gameplay.dead() { gameplay.respawn_requested = true; }
-        let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_ref()) else { return Vec::new() };
+        let (plan, Some(gameplay)) = (self.match_plan(), self.gameplay.as_ref()) else { return Vec::new() };
         let player = &gameplay.player;
         let correction = player.position_correction.or_else(|| brain.missed_placement(player.origin).then_some(player.position));
         let position = correction.map_or(player.position.position, |spawn| spawn.position);
@@ -207,10 +207,10 @@ impl Member {
         let allies: Vec<[f32; 3]> = allies().map(|other| other.position).collect();
         let world = brain::World { enemies: &enemies, allies: &allies, barriers: scene.barriers, forbidden_zones: scene.forbidden_zones,
             spawn_barriers: scene.spawn_barriers, cover: scene.cover, collision: scene.collision,
-            navigation: super::super::navigation::for_map(build, plan.map) };
+            navigation: plan.map_or_else(|| super::super::navigation::for_practice(build), |plan| super::super::navigation::for_map(build, plan.map)) };
         let records = brain.think(&me, &world, roam);
         if let Some(stuck) = brain.take_stuck(now) {
-            self.log.event("bot-stuck", serde_json::json!({"conn": conn, "map": plan.map.key, "mode": plan.mode.key, "team": team,
+            self.log.event("bot-stuck", serde_json::json!({"conn": conn, "map": plan.map(|plan| &plan.map.key), "mode": plan.map(|plan| &plan.mode.key), "team": team,
                 "position": stuck.position, "role": stuck.role, "reason": stuck.hindrance.kind,
                 "towards": stuck.hindrance.towards, "count": stuck.hindrance.count}));
         }

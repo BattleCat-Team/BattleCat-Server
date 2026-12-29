@@ -96,6 +96,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     loadoutChange,
     playersPerWorld: whole("PlayersPerWorld", "XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", 1, 1, 64),
     zombieHorde,
+    abilityBots: flag("AbilityBots", "XD_GAMESERVER_PRACTICE_ABILITY_BOTS", true),
   });
   const worlds = Object.freeze({
     maxWorlds: whole("MaxWorlds", "XD_GAMESERVER_MAX_WORLDS", 256, 1, 100_000),
@@ -474,6 +475,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),
     XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE: settings.practice.zombieHorde,
+    XD_GAMESERVER_PRACTICE_ABILITY_BOTS: String(settings.practice.abilityBots),
     XD_GAMESERVER_MAX_WORLDS: String(settings.worlds.maxWorlds),
     XD_GAMESERVER_TICK_RATE: String(settings.worlds.tickRate),
     XD_GAMESERVER_HIT_CHECKS: settings.antiCheat.hitChecks,

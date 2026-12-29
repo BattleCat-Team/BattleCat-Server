@@ -27,6 +27,8 @@ use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote
 
 #[path = "instance_power_ups.rs"]
 mod instance_power_ups;
+#[path = "instance_ability_zone.rs"]
+mod instance_ability_zone;
 #[path = "instance_bomb.rs"]
 mod bomb;
 #[path = "instance_tick.rs"]
@@ -4551,7 +4553,7 @@ impl Instance {
 
     /// Lets the bots' strengths make up for the players' after a change of the roster.
     fn balance_bots(&mut self) {
-        if self.instances.bots != Some(super::bots::Preset::Random) || !super::bots::balance(self.members.iter_mut().map(|seat| &mut seat.member)) { return; }
+        if self.match_flow.is_none() || self.instances.bots != Some(super::bots::Preset::Random) || !super::bots::balance(self.members.iter_mut().map(|seat| &mut seat.member)) { return; }
         let teams = [team::Team::Alpha, team::Team::Bravo].map(|team| {
             let seats = || self.members.iter().filter(move |seat| seat.member.team == Some(team));
             json!({"players": seats().filter(|seat| seat.member.brain.is_none())
@@ -7730,6 +7732,65 @@ mod tests {
             instance.damage_players(0, &shot);
             assert!(instance.members[1].member.health() < 100, "the client's payload stops no rounds: a soldier {place} is hit");
         }
+    }
+
+    #[test]
+    fn bots_staff_the_ability_zone_while_a_player_is_there() {
+        use super::super::time;
+        use team::Team::{Alpha, Bravo};
+        const HALL: [f32; 3] = [-750.6, 25.5, 250.];
+        time::start_virtual();
+        let log = log("ability-zone");
+        let (outgoing, _queue) = channel(100_000);
+        let mut human = playing(1, &log);
+        human.team = Some(Alpha);
+        let mut instance = instance(WorldKind::Practice, None, vec![Seat { member: human, outgoing, slot: 0 }], &log);
+        let step = |instance: &mut Instance, ticks: usize| for _ in 0..ticks {
+            time::advance(Duration::from_millis(33));
+            instance.on_tick();
+        };
+        let stand = |instance: &mut Instance, at: [f32; 3]| {
+            instance.members[0].member.gameplay.as_mut().unwrap().player.position.position = at;
+        };
+        let player = |instance: &Instance, index: usize| {
+            let player = &instance.members[index].member.gameplay.as_ref().unwrap().player;
+            (player.position.position, player.alive(), player.incarnation)
+        };
+        step(&mut instance, 5);
+        assert_eq!(instance.members.len(), 1, "nobody is in the area");
+        stand(&mut instance, HALL);
+        step(&mut instance, 60);
+        assert_eq!([Alpha, Bravo].map(|team| instance.members.iter().filter(|seat| seat.member.team == Some(team)).count()), [4, 3]);
+        assert_eq!(instance.members[0].member.remotes.values().flatten().count(), 6, "the player sees every bot");
+        instance.publish_members();
+        assert_eq!(instance.status.lock().unwrap().members, [1], "bots take no player's place");
+        let places: Vec<_> = (1..7).map(|index| player(&instance, index)).collect();
+        assert!(places.iter().all(|&(at, alive, _)| alive && at[2] < 240.), "{places:?}");
+        step(&mut instance, 200);
+        for (index, &(at, ..)) in places.iter().enumerate() {
+            assert!(distance(player(&instance, index + 1).0, at) < 0.1, "bots stand still");
+        }
+        assert!(player(&instance, 0).1, "bots do not shoot");
+        let weapon = crate::content::get().loadouts[0].primary.item_type;
+        let (at, _, incarnation) = places[5];
+        instance.damage_player(0, 6, weapon, PlayerHit { origin: HALL, impact: at, part: TargetPart::Body, amount: 1000., rewind: 0,
+            melee: false, hard_headed: false });
+        step(&mut instance, 30);
+        assert!(!player(&instance, 6).1);
+        step(&mut instance, 90);
+        let (back, alive, reborn) = player(&instance, 6);
+        assert!(alive && reborn > incarnation && distance(back, at) < 0.1, "a killed bot comes back to its place");
+        stand(&mut instance, crate::content::get().practice_zone.spawn.position);
+        step(&mut instance, 2);
+        assert_eq!(instance.members.len(), 1, "the bots leave with the last player");
+        assert!(instance.members[0].member.remotes.is_empty());
+        // The host can turn them off.
+        instance.members[0].member.gameplay = Some(super::super::gameplay::Gameplay::practice(
+            Settings { ability_bots: false, ..Settings::default() }, HashMap::new()));
+        instance.members[0].member.gameplay.as_mut().unwrap().player.phase = super::super::player::Phase::Playing;
+        stand(&mut instance, HALL);
+        step(&mut instance, 5);
+        assert_eq!(instance.members.len(), 1);
     }
 
     #[tokio::test]

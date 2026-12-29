@@ -28,13 +28,15 @@ pub struct Stations {
     pub targets: Targets,
     /// The unreleased zombie horde, present when the backend enables the easter egg.
     pub horde: Option<Horde>,
+    /// This player gets bots in the "Abilities & Ultras" area.
+    pub ability_bots: bool,
 }
 
 impl Default for Stations {
     fn default() -> Self {
         let zone = &content::get().practice_zone;
         Self { inside: zone.stations.iter().map(|station| station.volume.contains(zone.spawn.position)).collect(),
-            targets: Targets::default(), horde: None }
+            targets: Targets::default(), horde: None, ability_bots: false }
     }
 }
 

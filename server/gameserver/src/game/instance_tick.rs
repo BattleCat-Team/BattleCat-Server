@@ -79,6 +79,7 @@ impl Instance {
         // Bots play only with players (unless running headless in the match simulator).
         if !self.instances.headless && self.members.iter().all(|seat| seat.member.brain.is_some()) { self.members.clear(); }
         self.refill_bots(crate::game::time::now());
+        self.staff_ability_zone();
         self.sync_match_roster(false);
         let now = crate::game::time::now();
         self.capture_zones(now);

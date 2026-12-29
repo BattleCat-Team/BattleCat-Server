@@ -93,7 +93,7 @@ impl Instance {
         ensure!(!self.match_flow.as_ref().is_some_and(|flow| flow.in_post_game()), "the match has already ended");
         let plan = member.match_plan();
         member.team = plan.map(|plan| plan.team).or_else(|| (member.world.kind != WorldKind::Menu)
-            .then(|| team::for_join(self.members.iter().map(|seat| seat.member.team))));
+            .then(|| team::for_join(self.members.iter().filter(|seat| seat.member.brain.is_none()).map(|seat| seat.member.team))));
         self.prepare_join(&mut member);
         let bootstrap = member.bootstrap();
         if bootstrap.is_ok() {

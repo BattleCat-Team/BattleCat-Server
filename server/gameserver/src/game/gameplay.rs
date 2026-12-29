@@ -167,7 +167,9 @@ impl Gameplay {
     pub fn practice(settings: Settings, outfits: HashMap<Id, Id>) -> Self {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
-        Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
+        let mut stations = practice_stations::Stations::default();
+        stations.ability_bots = settings.ability_bots;
+        Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(stations), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
             initial_spawn: InitialSpawn::Completed, placing_since: None,
@@ -375,6 +377,19 @@ impl Gameplay {
     /// Turns on the unreleased Rabbid hunt and zombie horde in this Practice session.
     pub fn enable_horde(&mut self, props: &'static crate::build::PracticeHorde, skip_buttons: bool) {
         if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props, skip_buttons)); }
+    }
+
+    /// Whether this Practice player gets bots in the "Abilities & Ultras" area.
+    pub fn wants_ability_bots(&self) -> bool {
+        self.stations.as_ref().is_some_and(|stations| stations.ability_bots)
+    }
+
+    /// Makes this Practice soldier a bot that starts at `spawn` and uses none of the zone's stations.
+    pub fn place_practice_bot(&mut self, spawn: content::Spawn) {
+        self.stations = None;
+        self.spawn = spawn;
+        self.player.position = spawn;
+        self.player.origin = spawn.position;
     }
 
     /// Pre-match placement (reason 1) completes on TeleportFinished during selection; the PvP
