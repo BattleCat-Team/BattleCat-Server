@@ -344,10 +344,6 @@ impl Conduct {
         }
         let fast: u32 = self.speeds[(9. * SPEEDS_PER_METRE) as usize..].iter().sum();
         if fast >= 10 { flag("speed", format!("moved faster than 9 m/s for {} seconds", i64::from(fast) * STRETCH_MS / 1000)); }
-        if self.longest_airborne.0 >= 10_000 {
-            let [x, y, z] = self.longest_airborne.1;
-            flag("flying", format!("stayed without ground for {} seconds, last at {x:.0} {y:.0} {z:.0}", self.longest_airborne.0 / 1000));
-        }
         // A recorded noclip went through walls in 16 % of its moves, honest players in 0.1 %.
         if self.strides_through_walls >= 10 && certain_share(self.strides_through_walls, self.strides) > 0.04 {
             flag("noclip", format!("went through walls in {} of {} moves", self.strides_through_walls, self.strides));
@@ -499,6 +495,14 @@ mod tests {
         let summary = conduct.summary();
         assert_eq!((&summary["longestAirborneMs"], &summary["longestAirborneAt"]), (&json!(9750), &json!([1., 39., 2.])));
         assert_eq!(summary["longAirborneMs"], 6750);
+        // Staying above a collision gap without climbing must not raise a false-positive flag.
+        let mut gap = Conduct::default();
+        for step in 0..60 {
+            let now = 10_000 + step * FOOTING_INTERVAL_MS;
+            gap.heard(now as i64, now);
+            gap.footing(Some(false), [1., 2., 3.], now);
+        }
+        assert!(kinds(&gap).is_empty(), "time without ground alone is not flagged");
     }
 
     #[test]

@@ -38,6 +38,9 @@ const HELP = [
   "xp-events [<weapon> <player> <character>]: gets or sets live 2x XP event toggles (true/false)",
   "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|rewards|last_match>: resets progression individually or all at once; rewards also takes back what the track gave; all, badges and challenges relock unearned challenge rewards",
   "flags <profile>: the player's latest matches that the anti-cheat flagged, and why",
+  "clear-flag <profile> <matchId>: dismisses one flagged match entry for the player",
+  "clear-flags <profile>: dismisses all flagged match entries for the player",
+  "clear-flying-flags: removes legacy ground-detection (flying) flags across all players",
   "anticheat-report <profile> <JSON>: records anti-cheat telemetry locally and forwards to Central when federated",
   "node-create <name> [optionsJson]: (central) creates an interconnected node and prints its one-time NodeKey",
   "node-update <nodeId> <optionsJson>: (central) updates a node's sync permissions (allowProgression, allowPlaylists, allowFriends, maxXpMultiplier)",
@@ -102,6 +105,9 @@ export function createConsole({ address, auth, config, logger, partyService, que
     help: () => HELP,
     players: () => inventory.players(),
     flags: (profile) => auth.playerFlags(profile),
+    "clear-flag": (profile, matchId) => ({ cleared: auth.clearPlayerFlags(profile, matchId) }),
+    "clear-flags": (profile) => ({ cleared: auth.clearPlayerFlags(profile) }),
+    "clear-flying-flags": () => auth.clearFlyingOnlyFlags(),
     "max-players": (next) => {
       if (!queueService) throw new Error("Queue service not available");
       return next === undefined ? queueService.stats() : queueService.setLimit(next);
@@ -303,7 +309,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     if (args.length !== command.length && !(optionalQuery.has(verb) && args.length === 0))
       throw new Error(`${verb} takes ${command.length} arguments; see help`);
     const result = command(...args);
-    if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban", "rewards-track-default"].includes(verb)) logger.info("console.changed", { command: verb, args });
+    if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban", "clear-flag", "clear-flags", "clear-flying-flags", "rewards-track-default"].includes(verb)) logger.info("console.changed", { command: verb, args });
     return result;
   }
 

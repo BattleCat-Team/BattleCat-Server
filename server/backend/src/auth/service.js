@@ -586,6 +586,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     deleteEntity: (id, profileId) => store.deleteEntity(id, profileId),
     listAccounts: () => store.listAccounts(),
     addPlayerFlags: (accountId, matchId, details) => store.addPlayerFlags(accountId, matchId, now(), JSON.stringify(details)),
+    clearPlayerFlags: (accountId, matchId = null) => store.clearPlayerFlags(accountId, matchId),
+    clearFlyingOnlyFlags: () => store.clearFlyingOnlyFlags(),
     playerFlags: accountId => store.playerFlags(accountId)
       .map(row => ({ matchId: row.match_id, createdAt: row.created_at, ...JSON.parse(row.details) })),
     findAccount: (id) => store.findById(id),

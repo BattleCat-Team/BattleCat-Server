@@ -54,6 +54,14 @@ enum PlayerFilter {
     Flagged,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlaggedSort {
+    Kd,
+    Flags,
+    Recent,
+    Name,
+}
+
 /// A season's data pack as the Data packs page shows it.
 struct PackView {
     /// The installed pack's version and whether its files are still as installed.
@@ -201,6 +209,7 @@ pub struct App {
     player_search: String,
     player_recordings: crate::recordings::Recordings,
     player_filter: PlayerFilter,
+    flagged_sort: FlaggedSort,
     /// Session list search, category filter, and match-instance grouping.
     session_search: String,
     session_filter: SessionFilter,
@@ -289,6 +298,7 @@ impl App {
             player_search: String::new(),
             player_recordings: Default::default(),
             player_filter: PlayerFilter::All,
+            flagged_sort: FlaggedSort::Kd,
             session_search: String::new(),
             session_filter: SessionFilter::All,
             session_grouped: true,
@@ -1691,6 +1701,39 @@ impl App {
         ui.label(RichText::new("Changes take effect when the server restarts.").weak());
         ui.add_space(8.0);
         self.settings_actions(ui);
+        if self.services.running() {
+            if !self.remote_live.polled {
+                self.remote_live.polled = true;
+                self.admin.send_backend(Purpose::RemoteXpEvents, "xp-events");
+            }
+            card(ui, |ui| {
+                ui.label(RichText::new("Double XP events (2x live)").strong());
+                if !self.remote_live.loaded_xp_events {
+                    ui.label(RichText::new("Loading from backend...").weak());
+                } else {
+                    ui.label(RichText::new("Takes effect immediately at the end of every match (dedicated & P2P).").weak());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.remote_live.double_weapon_xp, "2x Weapon XP");
+                        ui.checkbox(&mut self.remote_live.double_player_xp, "2x Player & Prestige XP");
+                        ui.checkbox(&mut self.remote_live.double_character_xp, "2x Character Mastery XP");
+                        if ui.button("Apply").clicked() {
+                            let cmd = format!(
+                                "xp-events {} {} {}",
+                                self.remote_live.double_weapon_xp,
+                                self.remote_live.double_player_xp,
+                                self.remote_live.double_character_xp
+                            );
+                            self.admin.send_backend(Purpose::Action("Updated Double XP events".into()), &cmd);
+                            self.admin.send_backend(Purpose::RemoteXpEvents, "xp-events");
+                        }
+                    });
+                }
+            });
+            ui.add_space(4.0);
+        } else {
+            self.remote_live.polled = false;
+            self.remote_live.loaded_xp_events = false;
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.settings_tab, SettingsTab::General, "General");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Advanced, "Advanced");
@@ -1710,7 +1753,9 @@ impl App {
             }
         };
         egui::ScrollArea::vertical().id_salt(tab).auto_shrink([false, false]).show(ui, |ui| match tab {
-            SettingsTab::General => general_settings(ui, form, builds, store, confirm, show_discord_secret),
+            SettingsTab::General => {
+                general_settings(ui, form, builds, store, confirm, show_discord_secret);
+            }
             SettingsTab::Advanced => advanced_settings(ui, form),
         });
     }
@@ -1771,10 +1816,29 @@ impl App {
             ui.selectable_value(&mut self.player_filter, PlayerFilter::Flagged, format!("Flagged ({flagged_count})"))
                 .on_hover_text("Players with a match the anti-cheat flagged, and who are not banned.");
         });
+        let mut commands = Vec::new();
+        let mut game_commands = Vec::new();
+        if self.player_filter == PlayerFilter::Flagged {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Sort:").small().weak());
+                ui.selectable_value(&mut self.flagged_sort, FlaggedSort::Kd, "K/D");
+                ui.selectable_value(&mut self.flagged_sort, FlaggedSort::Flags, "Most flags");
+                ui.selectable_value(&mut self.flagged_sort, FlaggedSort::Recent, "Recent");
+                ui.selectable_value(&mut self.flagged_sort, FlaggedSort::Name, "Name");
+                ui.separator();
+                if ui.small_button("Clean ground flags")
+                    .on_hover_text("Remove legacy 'stayed without ground' false-positive flags from all players (keeps all other flags).")
+                    .clicked()
+                {
+                    commands.push(("clear-flying-flags".to_owned(), "Cleaned legacy ground-detection flags".to_owned()));
+                }
+            });
+        }
         ui.add_space(6.0);
 
         let query = self.player_search.trim().to_lowercase();
-        let mut filtered: Vec<(&str, &str, bool, Option<&str>)> = players.iter().filter_map(|p| {
+        let mut filtered: Vec<(&str, &str, bool, Option<&str>, u64, u64, u64, u64)> = players.iter().filter_map(|p| {
             let id = p["id"].as_str()?;
             let name = p["name"].as_str()?;
             let banned = p["banned"].as_bool() == Some(true);
@@ -1787,20 +1851,40 @@ impl App {
             };
             if !filter_ok { return None; }
             if !found_by(p, &query) { return None; }
-            Some((id, name, banned, world))
+            let flagged_matches = p["flaggedMatches"].as_u64().unwrap_or(0);
+            let flagged_kills = p["flaggedKills"].as_u64().unwrap_or(0);
+            let flagged_deaths = p["flaggedDeaths"].as_u64().unwrap_or(0);
+            let last_flagged_at = p["lastFlaggedAt"].as_u64().unwrap_or(0);
+            Some((id, name, banned, world, flagged_matches, flagged_kills, flagged_deaths, last_flagged_at))
         }).collect();
-        // Sort online players first, then alphabetically by name.
-        filtered.sort_by(|a, b| {
-            b.3.is_some().cmp(&a.3.is_some())
-                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-        });
+        if self.player_filter == PlayerFilter::Flagged {
+            let kd = |kills: u64, deaths: u64| kills as f64 / deaths.max(1) as f64;
+            filtered.sort_by(|a, b| match self.flagged_sort {
+                FlaggedSort::Kd => kd(b.5, b.6).total_cmp(&kd(a.5, a.6))
+                    .then_with(|| b.5.cmp(&a.5))
+                    .then_with(|| b.4.cmp(&a.4))
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())),
+                FlaggedSort::Flags => b.4.cmp(&a.4)
+                    .then_with(|| kd(b.5, b.6).total_cmp(&kd(a.5, a.6)))
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())),
+                FlaggedSort::Recent => b.7.cmp(&a.7)
+                    .then_with(|| b.4.cmp(&a.4))
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())),
+                FlaggedSort::Name => b.3.is_some().cmp(&a.3.is_some())
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())),
+            });
+        } else {
+            // Sort online players first, then alphabetically by name.
+            filtered.sort_by(|a, b| {
+                b.3.is_some().cmp(&a.3.is_some())
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+            });
+        }
 
         // A search shows the player it names, or the only one it leaves.
         let named = filtered.iter().find(|player| player.1.to_lowercase() == query).or(if let [only] = &filtered[..] { Some(only) } else { None });
         if searched && !query.is_empty() && let Some(&(id, ..)) = named && self.player.as_deref() != Some(id) { self.show_player(id.to_owned()); }
 
-        let mut commands = Vec::new();
-        let mut game_commands = Vec::new();
         let mut deleted = false;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -1812,13 +1896,16 @@ impl App {
                         ui.label(RichText::new("No players match your search.").weak());
                         return;
                     }
-                    for (id, name, banned, world) in &filtered {
+                    for (id, name, banned, world, flagged_matches, flagged_kills, flagged_deaths, _) in &filtered {
                         let selected = self.player.as_deref() == Some(*id);
                         let clicked = ui.horizontal(|ui| {
                             let color = if *banned { RED } else if world.is_some() { GREEN } else { Color32::from_gray(95) };
                             dot(ui, color);
                             let mut label = (*name).to_owned();
-                            if let Some(w) = world {
+                            if self.player_filter == PlayerFilter::Flagged {
+                                let kd = *flagged_kills as f64 / (*flagged_deaths).max(1) as f64;
+                                label.push_str(&format!("  ·  {kd:.2} K/D ({flagged_matches})"));
+                            } else if let Some(w) = world {
                                 label.push_str(match *w {
                                     "match" => "  ·  Match",
                                     "practice" => "  ·  Practice",
@@ -1893,10 +1980,25 @@ impl App {
                             }
                         });
                     }
+                    if !self.flags.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.colored_label(RED, format!("Anti-cheat flags ({})", self.flags.len()));
+                            if ui.small_button("Clear all flags").clicked() {
+                                commands.push((format!("clear-flags {id}"), format!("Cleared all flags for {name}")));
+                            }
+                        });
+                    }
                     for entry in &self.flags {
                         let time = entry["createdAt"].as_u64().unwrap_or(0);
                         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after 1970").as_secs().saturating_sub(time);
-                        ui.colored_label(RED, format!("Flagged {} ago ({} kills, {} deaths)", duration(since), entry["kills"], entry["deaths"]));
+                        let match_id = entry["matchId"].as_str().unwrap_or("");
+                        ui.horizontal(|ui| {
+                            ui.colored_label(RED, format!("Flagged {} ago ({} kills, {} deaths)", duration(since), entry["kills"], entry["deaths"]));
+                            if !match_id.is_empty() && ui.small_button("Dismiss").clicked() {
+                                commands.push((format!("clear-flag {id} {match_id}"), format!("Dismissed flag for {name}")));
+                            }
+                        });
                         for flag in entry["flags"].as_array().into_iter().flatten() { ui.label(format!("    {}", flag["text"].as_str().unwrap_or(""))); }
                     }
                     ui.add_space(4.0);

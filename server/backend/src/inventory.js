@@ -198,8 +198,11 @@ export function createInventory(auth, config) {
       auth.useBoosters(account(profileId).id, participation, ...ms);
       return {};
     },
-    players: () => auth.listAccounts().map(({ id, username, kind, banned, central_banned, attachments_unlocked, discord_id, flagged_matches }) => ({
+    players: () => auth.listAccounts().map(({ id, username, kind, banned, central_banned, attachments_unlocked, discord_id, flagged_matches, flagged_kills, flagged_deaths, last_flagged_at }) => ({
       id, name: username, kind, discordId: discord_id, flaggedMatches: flagged_matches,
+      flaggedKills: flagged_kills ?? 0,
+      flaggedDeaths: flagged_deaths ?? 0,
+      lastFlaggedAt: last_flagged_at ?? 0,
       banned: banned === 1 || central_banned === 1,
       localBanned: banned === 1,
       centralBanned: central_banned === 1,

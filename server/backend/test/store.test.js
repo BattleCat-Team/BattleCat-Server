@@ -120,8 +120,24 @@ test("flagged matches stay with the player and count once each", (t) => {
   auth.addPlayerFlags(profile, "match", report);
   auth.addPlayerFlags(profile, "match", { ...report, kills: 25 });
   assert.equal(inventory.players().find((player) => player.id === profile).flaggedMatches, 1);
+  assert.equal(inventory.players().find((player) => player.id === profile).flaggedKills, 25);
+  assert.equal(inventory.players().find((player) => player.id === profile).flaggedDeaths, 3);
   const [flagged] = auth.playerFlags(profile);
   assert.deepEqual([flagged.matchId, flagged.kills, flagged.flags], ["match", 25, report.flags]);
+
+  // Legacy ground-detection (flying) cleanup removes flying-only rows and strips flying from mixed rows.
+  auth.addPlayerFlags(profile, "flying-only", { kills: 5, deaths: 10, flags: [{ kind: "flying", text: "stayed without ground" }] });
+  auth.addPlayerFlags(profile, "mixed", { kills: 30, deaths: 5, flags: [{ kind: "flying", text: "stayed without ground" }, { kind: "headshots", text: "90%" }] });
+  assert.deepEqual(auth.clearFlyingOnlyFlags(), { removed: 1, updated: 1 });
+  assert.equal(auth.playerFlags(profile).length, 2);
+  assert.deepEqual(auth.playerFlags(profile).find((f) => f.matchId === "mixed").flags, [{ kind: "headshots", text: "90%" }]);
+
+  // Dismiss single flag, then clear remaining flags.
+  assert.equal(auth.clearPlayerFlags(profile, "mixed"), 1);
+  assert.equal(auth.playerFlags(profile).length, 1);
+  assert.equal(auth.clearPlayerFlags(profile), 1);
+  assert.equal(auth.playerFlags(profile).length, 0);
+  assert.equal(inventory.players().find((player) => player.id === profile).flaggedMatches, 0);
 });
 
 test("the UbiServices inventory lists the player's owned items", (t) => {

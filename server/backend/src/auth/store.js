@@ -519,10 +519,40 @@ export function openAccountStore(directory) {
       addPlayerFlags: (accountId, matchId, now, details) =>
         db.prepare("INSERT OR REPLACE INTO player_flags (account_id, match_id, created_at, details) VALUES (?, ?, ?, ?)")
           .run(accountId, matchId, now, details),
+      clearPlayerFlags: (accountId, matchId = null) => matchId
+        ? db.prepare("DELETE FROM player_flags WHERE account_id = ? AND match_id = ?").run(accountId, matchId).changes
+        : db.prepare("DELETE FROM player_flags WHERE account_id = ?").run(accountId).changes,
+      clearFlyingOnlyFlags() {
+        const rows = db.prepare("SELECT account_id, match_id, details FROM player_flags").all();
+        let removed = 0;
+        let updated = 0;
+        transaction(() => {
+          const del = db.prepare("DELETE FROM player_flags WHERE account_id = ? AND match_id = ?");
+          const upd = db.prepare("UPDATE player_flags SET details = ? WHERE account_id = ? AND match_id = ?");
+          for (const row of rows) {
+            let parsed;
+            try { parsed = JSON.parse(row.details); } catch { continue; }
+            if (!Array.isArray(parsed?.flags)) continue;
+            const kept = parsed.flags.filter((f) => f && f.kind !== "flying");
+            if (kept.length === parsed.flags.length) continue;
+            if (kept.length === 0) {
+              del.run(row.account_id, row.match_id);
+              removed += 1;
+            } else {
+              upd.run(JSON.stringify({ ...parsed, flags: kept }), row.account_id, row.match_id);
+              updated += 1;
+            }
+          }
+        });
+        return { removed, updated };
+      },
       playerFlags: accountId => db.prepare(`SELECT match_id, created_at, details FROM player_flags
         WHERE account_id = ? ORDER BY created_at DESC LIMIT 20`).all(accountId),
       listAccounts: () => db.prepare(`SELECT a.id, a.username, a.kind, a.banned, a.central_banned, a.attachments_unlocked, l.discord_id,
-          (SELECT COUNT(*) FROM player_flags f WHERE f.account_id = a.id) AS flagged_matches
+          (SELECT COUNT(*) FROM player_flags f WHERE f.account_id = a.id) AS flagged_matches,
+          COALESCE((SELECT SUM(CAST(json_extract(f.details, '$.kills') AS INTEGER)) FROM player_flags f WHERE f.account_id = a.id), 0) AS flagged_kills,
+          COALESCE((SELECT SUM(CAST(json_extract(f.details, '$.deaths') AS INTEGER)) FROM player_flags f WHERE f.account_id = a.id), 0) AS flagged_deaths,
+          COALESCE((SELECT MAX(f.created_at) FROM player_flags f WHERE f.account_id = a.id), 0) AS last_flagged_at
         FROM accounts a LEFT JOIN discord_links l ON l.account_id = a.id ORDER BY a.username_key`).all(),
       inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
       boosters(profileId) {
