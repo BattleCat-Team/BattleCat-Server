@@ -27,8 +27,10 @@ const HUD_AREA: ([f32; 3], f32, [[f32; 2]; 8]) = ([-749.84, 24.08, 243.01], 11.,
 const BOT_AREA: ([f32; 3], f32, [[f32; 2]; 19]) = ([-749.65, 22., 238.9], 13., [[-23.33, -20.77], [-1.81, -22.07], [23.1, -23.12],
     [18.26, 6.26], [15.32, 18.12], [8.46, 18.38], [6.47, 27.96], [5.62, 32.74], [1.92, 32.14], [1.82, 33.94], [-2.13, 33.92],
     [-2.98, 32.62], [-5.25, 31.87], [-7.44, 26.69], [-7.65, 18.98], [-10.77, 19.47], [-14., 15.98], [-18.69, 9.3], [-23.33, -20.77]]);
-/// The invisible prop in the middle that takes the scoreboard key of players within 20 metres, once the world enables it.
-const SWITCH: Id = Id { low: 0x2736_B365_61FB_F9F4, high: 0x000B_9635_28F5_92A4 };
+/// An invisible prop that takes the scoreboard key of players within 50 metres, once the world enables it. The clients no longer
+/// load the area's own one (2736B36561FBF9F4000B963528F592A4). This one starts the challenges of the station next door, which
+/// this server does not run, and reaches the area from there.
+const SWITCH: Id = Id { low: 0x93D8_B0CA_6185_411A, high: 0x000A_AE6A_9C1F_9382 };
 /// The switch rests until nobody has touched it this long: one press switches once.
 const SWITCH_REST: Duration = Duration::from_millis(500);
 const REMINDER: Duration = Duration::from_secs(60);
@@ -91,9 +93,12 @@ const SHOOTING: [[[f32; 2]; 2]; 3] = [[[-742.1, 237.9], [-758.6, 237.9]], [[-744
 /// Each runner's start and the two points it passes before it is back.
 const RUNS: [[[f32; 2]; 3]; 3] = [[[-750.6, 239.8], [-743., 237.7], [-757.6, 237.7]], [[-750.6, 230.3], [-760.5, 233.3], [-740.2, 233.]],
     [[-750.6, 225.3], [-742.8, 228.3], [-757.8, 228.3]]];
-/// Who uses what towards which point. A gadget flies about ten metres.
-const CASTERS: [([f32; 2], [f32; 2], ForceUse); 2] = [([-750.5, 227.], [-750.5, 232.8], ForceUse::Ability),
-    ([-753.6, 229.7], [-744.1, 232.8], ForceUse::Gadget)];
+/// Who uses what towards which point: from either side into the open middle between the two curved walls, where the script
+/// had abilities land. A gadget flies about ten metres.
+const CASTERS: [([f32; 2], [f32; 2], ForceUse); 2] = [([-758.5, 234.], [-750.5, 232.8], ForceUse::Ability),
+    ([-742.5, 233.6], [-752.5, 232.8], ForceUse::Gadget)];
+/// The share of its damage a bot does to another one, so that they fight for a while.
+const SPARRING_DAMAGE: f32 = 0.1;
 
 /// The area's state in a Practice world.
 #[derive(Debug, Default)]
@@ -196,6 +201,12 @@ impl Instance {
         }
         let members = &self.members;
         self.ability_zone.visitors.retain(|&(conn, _)| members.iter().any(|seat| seat.member.conn() == conn));
+    }
+
+    /// The damage of a hit in this world: the area's bots go easy on each other.
+    pub(super) fn spared_damage(&self, shooter: usize, victim: usize, amount: f32) -> f32 {
+        let sparring = self.is_practice() && [shooter, victim].iter().all(|&index| self.members[index].member.brain.is_some());
+        if sparring { amount * SPARRING_DAMAGE } else { amount }
     }
 
     /// A client's use of a prop; the area's switch changes the behaviour.

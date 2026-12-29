@@ -184,8 +184,9 @@ impl Instance {
         blocked
     }
 
-    pub(super) fn damage_player_kind(&mut self, shooter: usize, victim: usize, weapon: Id, hit: PlayerHit, kind: DamageKind) {
+    pub(super) fn damage_player_kind(&mut self, shooter: usize, victim: usize, weapon: Id, mut hit: PlayerHit, kind: DamageKind) {
         if shooter != victim && self.noclip_refuses(shooter, victim) { return; }
+        hit.amount = self.spared_damage(shooter, victim, hit.amount);
         let burn = matches!(kind, DamageKind::Burn { .. });
         let wound = self.wound(shooter, victim, weapon, &hit, burn);
         // Shotguns and sniper rifles hit heads for other reasons than good aim.

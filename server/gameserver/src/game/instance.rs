@@ -7833,7 +7833,7 @@ mod tests {
         let press = |instance: &mut Instance| {
             let mut w = crate::wire::Writer::default();
             w.raw_id(LOCAL_PLAYER);
-            w.raw_id(Id::from_guid("2736B36561FBF9F4000B963528F592A4").unwrap());
+            w.raw_id(Id::from_guid("93D8B0CA6185411A000AAE6A9C1F9382").unwrap());
             w.int(0); w.int(0);
             let frame = w.into_message(events.interaction.unwrap());
             let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
