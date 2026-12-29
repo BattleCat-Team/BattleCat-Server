@@ -34,6 +34,7 @@ const SWITCH_REST: Duration = Duration::from_millis(500);
 const REMINDER: Duration = Duration::from_secs(60);
 
 /// What the area's bots do, in the order the key switches through.
+/// The HUD names them by their number.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Behaviour {
     /// Three enemies stand and look at the middle.
@@ -119,9 +120,10 @@ pub(super) fn near_hall([x, y, z]: [f32; 3], margin: f32) -> bool {
     (HEIGHTS[0]..=HEIGHTS[1]).contains(&y) && within(x, 0) && within(z, 1)
 }
 
-/// Tells the HUD whether the player is inside, and lets the switch take their key.
-fn show_area(build: &crate::build::Build, inside: bool, ids: &IdTable) -> Vec<u8> {
-    let fields = [("myIsPlayerInsideZone", Value::Bool(inside)), ("myButtonAction", Value::Text("UIScoreboardInGame"))];
+/// Tells the HUD whether the player is inside and what the bots do, and lets the switch take their key.
+fn show_area(build: &crate::build::Build, inside: bool, behaviour: Behaviour, ids: &IdTable) -> Vec<u8> {
+    let fields = [("myIsPlayerInsideZone", Value::Bool(inside)), ("myButtonAction", Value::Text("UIScoreboardInGame")),
+        ("myIsButtonVisible", Value::Bool(inside)), ("myBehaviorIndex", Value::Int(behaviour as i32))];
     let mut frames = data_storage::update(build, VOLUME, &[Item { kind: STATION, fields: &fields }], ids);
     let mut w = Writer::with_ids(ids);
     zone_control::write_components(&mut w, &[(SWITCH, 0, inside)]);
@@ -163,6 +165,7 @@ impl Instance {
     fn greet_ability_visitors(&mut self) {
         let now = crate::game::time::now();
         let inside = self.ability_visitors(in_hud_area);
+        let behaviour = self.ability_zone.behaviour;
         for (index, seat) in self.members.iter_mut().enumerate().filter(|(_, seat)| seat.member.brain.is_none()) {
             let member = &mut seat.member;
             let (build, conn) = (member.build, member.conn());
@@ -172,7 +175,7 @@ impl Instance {
                 (true, None) => {
                     self.ability_zone.visitors.push((conn, Some(now + REMINDER)));
                     frames.extend(events::announce(build, &mut member.ids, &[VOLUME, ENTRY_SOUND, SWITCH]));
-                    frames.extend(show_area(build, true, &member.ids));
+                    frames.extend(show_area(build, true, behaviour, &member.ids));
                     frames.extend(events::agent_audio(build, LOCAL_PLAYER, ENTRY_SOUND, &member.ids));
                     frames.extend(match_info::ability_zone_notification(build, &member.ids, AbilityZoneNotice::Entered));
                 }
@@ -185,7 +188,7 @@ impl Instance {
                 }
                 (false, Some(visitor)) => {
                     self.ability_zone.visitors.remove(visitor);
-                    frames.extend(show_area(build, false, &member.ids));
+                    frames.extend(show_area(build, false, behaviour, &member.ids));
                 }
                 (false, None) => {}
             }
@@ -218,6 +221,11 @@ impl Instance {
         self.remove_ability_bots();
         self.ability_zone.behaviour = behaviour;
         self.add_ability_bots(build);
+        let visitors = &self.ability_zone.visitors;
+        for seat in self.members.iter_mut().filter(|seat| visitors.iter().any(|&(conn, _)| conn == seat.member.conn())) {
+            let frames = show_area(seat.member.build, true, behaviour, &seat.member.ids);
+            seat.send(("ability-zone", frames), &self.log);
+        }
     }
 
     /// Switches to `behaviour`, or to the next one.
