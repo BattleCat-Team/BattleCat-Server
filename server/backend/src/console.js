@@ -270,7 +270,12 @@ export function createConsole({ address, auth, config, logger, partyService, que
       const account = auth.findAccount(profile);
       const report = { ...parsed, profileId: profile, username: parsed.username || account?.username || "" };
       logger?.warn?.("anticheat.report", report);
-      if (account && report.flags?.length) auth.addPlayerFlags(profile, report.matchId, { kills: report.kills, deaths: report.deaths, flags: report.flags });
+      if (account && report.flags?.length) auth.addPlayerFlags(profile, report.matchId, {
+        kills: report.kills,
+        deaths: report.deaths,
+        recordingSeconds: Number.isFinite(report.recordingSeconds) ? Math.max(0, Math.trunc(report.recordingSeconds)) : null,
+        flags: report.flags,
+      });
       if (federationStore) {
         return federationStore.recordAntiCheatReport("central", config.serverName ?? "BattleCat", report);
       }

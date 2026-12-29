@@ -1992,6 +1992,10 @@ impl App {
                         let match_id = entry["matchId"].as_str().unwrap_or("");
                         ui.horizontal(|ui| {
                             ui.colored_label(RED, format!("Flagged {} ago ({} kills, {} deaths)", duration(since), entry["kills"], entry["deaths"]));
+                            let at = entry["recordingSeconds"].as_u64();
+                            if !match_id.is_empty() {
+                                self.player_recordings.watch_flagged(ui, match_id, &id, at);
+                            }
                             if !match_id.is_empty() && ui.small_button("Dismiss").clicked() {
                                 commands.push((format!("clear-flag {id} {match_id}"), format!("Dismissed flag for {name}")));
                             }

@@ -79,14 +79,19 @@ impl Instance {
             }
         }
         if due(&mut taping.network_at, now, NETWORK_INTERVAL) {
-            for member in self.members.iter().map(|seat| &seat.member).filter(|member| member.brain.is_none()) {
-                let Some(gameplay) = &member.gameplay else { continue };
-                recorder.network(member.conn(), &Network { rtt: member.latency.rtt(), jitter: gameplay.player.arrivals.jitter(),
+            for member in self.members.iter_mut().map(|seat| &mut seat.member).filter(|member| member.brain.is_none()) {
+                let conn = member.conn();
+                let rtt = member.latency.rtt();
+                let Some(gameplay) = member.gameplay.as_mut() else { continue };
+                recorder.network(conn, &Network { rtt, jitter: gameplay.player.arrivals.jitter(),
                     shots_over_cadence: gameplay.rejected_shots, implausible_moves: gameplay.implausible_moves });
                 let flags = json!(gameplay.conduct.flags());
-                if taping.flags.get(&member.conn()).unwrap_or(&json!([])) != &flags {
-                    recorder.flags(member.conn(), flags.clone());
-                    taping.flags.insert(member.conn(), flags);
+                if taping.flags.get(&conn).unwrap_or(&json!([])) == &json!([]) && flags.as_array().is_some_and(|flags| !flags.is_empty()) {
+                    gameplay.flagged_at = Some(recorder.seconds());
+                }
+                if taping.flags.get(&conn).unwrap_or(&json!([])) != &flags {
+                    recorder.flags(conn, flags.clone());
+                    taping.flags.insert(conn, flags);
                 }
             }
         }

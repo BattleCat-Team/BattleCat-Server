@@ -4855,6 +4855,7 @@ fn anticheat_report(member: &Member) -> Option<crate::backend::AntiCheatReport> 
         rejected_hits: gameplay.rejected_hits.iter().map(|(&reason, &count)| (reason.to_owned(), count)).collect(),
         kills: member.stats.kills,
         deaths: member.stats.deaths,
+        recording_seconds: gameplay.flagged_at.unwrap_or_else(|| member.playtime().0),
         flags,
     })
 }

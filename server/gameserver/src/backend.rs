@@ -279,6 +279,8 @@ pub struct AntiCheatReport {
     pub rejected_hits: std::collections::BTreeMap<String, u64>,
     pub kills: i32,
     pub deaths: i32,
+    /// Approximate match position when the report was emitted; used by the panel's replay shortcut.
+    pub recording_seconds: u32,
     pub flags: Vec<crate::game::Flag>,
 }
 
