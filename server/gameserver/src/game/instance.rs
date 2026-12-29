@@ -29,6 +29,7 @@ use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote
 mod instance_power_ups;
 #[path = "instance_ability_zone.rs"]
 mod instance_ability_zone;
+pub use instance_ability_zone::Behaviour;
 #[path = "instance_bomb.rs"]
 mod bomb;
 #[path = "instance_tick.rs"]
@@ -386,7 +387,12 @@ fn in_sight_of_body(collision: &Collision, clouds: &[([f32; 3], crate::content::
 fn sees(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3]) -> bool {
     let eye = above(observer, EYE_HEIGHT);
     SIGHT_POINTS.iter().map(|&height| above(target, height)).any(|point| !collision.blocked_beyond_panes(eye, point, Query::Sight)
-        && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
+        && !smoked(clouds, eye, point))
+}
+
+/// Whether a smoke cloud lies between the two points.
+fn smoked(clouds: &[([f32; 3], crate::content::SmokeCloud)], eye: [f32; 3], point: [f32; 3]) -> bool {
+    clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point))
 }
 
 /// How far a Hijack aim, which starts at the camera, may reach past its range from the reported feet;
@@ -620,6 +626,7 @@ struct Instance {
     occupy: Option<super::occupy::Occupy>,
     hot_shot: Option<super::hot_shot::HotShot>,
     bomb: Option<bomb::Play>,
+    ability_zone: instance_ability_zone::AbilityZone,
     escort: Option<super::escort::Escort>,
     weapon_drops: super::weapon_drops::WeaponDrops,
     taping: taping::Taping,
@@ -646,7 +653,7 @@ impl Instance {
             hot_shot: rules.and_then(|rules| {
                 Some(super::hot_shot::HotShot::new(rules.hot_shot.as_ref()?, &loading?.lums, &loading?.power_ups))
             }),
-            bomb: plan.as_ref().and_then(bomb::Play::new), weapon_drops: Default::default(), taping: Default::default(), respawned_at: Vec::new(), tick, status, log, instances }
+            bomb: plan.as_ref().and_then(bomb::Play::new), ability_zone: Default::default(), weapon_drops: Default::default(), taping: Default::default(), respawned_at: Vec::new(), tick, status, log, instances }
     }
 
     /// The seat of the member with this connection.
@@ -805,8 +812,9 @@ impl Instance {
         }
     }
 
-    /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight and
-    /// no smoke cloud hides them. Only changes are sent; a dead observer or target keeps what the sensor last held.
+    /// Refreshes each player's visibility sensor, which name plates and health bars follow: teammates are visible, enemies
+    /// while they are in sight and no smoke cloud hides them. Practice has no collision data: there the hall of its bots counts
+    /// as open and everything outside as out of sight. Only changes are sent; a dead observer or target keeps what the sensor last held.
     /// A soldier whose unsuppressed shot is still heard also shows as firing on the minimaps of their team and,
     /// unless Low Profile hides them, of their enemies.
     fn sense(&mut self) {
@@ -831,7 +839,8 @@ impl Instance {
         for seat in &mut self.members {
             let member = &mut seat.member;
             let now = member.server_clock();
-            let (Some(plan), Some(gameplay)) = (member.match_plan(), member.gameplay.as_ref()) else { continue };
+            let (plan, Some(gameplay)) = (member.match_plan(), member.gameplay.as_ref()) else { continue };
+            if plan.is_none() && member.world.kind != WorldKind::Practice { continue; }
             if !member.ready || member.brain.is_some() || member.build.events.agent_visibility.is_none()
                 || member.sensor.refreshed.is_some_and(|refreshed| now < refreshed + SENSOR_INTERVAL_MS) { continue; }
             member.sensor.refreshed = Some(now);
@@ -839,7 +848,7 @@ impl Instance {
                 member.sensor.incarnation = gameplay.player.incarnation;
                 member.sensor.targets.clear();
             }
-            let collision = collision::for_map(member.build, plan.map, opened);
+            let collision = plan.and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let collision = collision.as_ref();
             let (observer, observer_alive) = (gameplay.player.position.position, gameplay.player.alive());
             let mut heard = Vec::new();
@@ -854,7 +863,11 @@ impl Instance {
                 } else {
                     match soldier {
                         Some((target, true, ..)) if observer_alive => Some(
-                            if collision.is_some_and(|collision| sees(collision, &clouds, observer, target)) { team::VISIBLE } else { 0 }),
+                            if match collision {
+                                Some(collision) => sees(collision, &clouds, observer, target),
+                                None => plan.is_none() && [observer, target].iter().all(|&at| instance_ability_zone::near_hall(at, 0.))
+                                    && !smoked(&clouds, above(observer, EYE_HEIGHT), above(target, EYE_HEIGHT)),
+                            } { team::VISIBLE } else { 0 }),
                         _ => None,
                     }
                 };
@@ -1970,6 +1983,7 @@ impl Instance {
                 anyhow::ensure!(!results.is_empty(), "no matching bot found for {target:?}");
                 Ok(json!({"instance": self.id, "bots": results}))
             }
+            admin::Command::AbilityZone(behaviour) => self.command_ability_zone(behaviour),
             _ => unreachable!("only match commands"),
         }
     }
@@ -7742,7 +7756,7 @@ mod tests {
         const HALL: [f32; 3] = [-750.6, 25.5, 250.];
         time::start_virtual();
         let log = log("ability-zone");
-        let (outgoing, _queue) = channel(100_000);
+        let (outgoing, mut queue) = channel(100_000);
         let mut human = playing(1, &log);
         human.team = Some(Alpha);
         let mut instance = instance(WorldKind::Practice, None, vec![Seat { member: human, outgoing, slot: 0 }], &log);
@@ -7761,49 +7775,111 @@ mod tests {
         assert_eq!(instance.members.len(), 1, "nobody is in the area");
         stand(&mut instance, HALL);
         step(&mut instance, 60);
-        assert_eq!([Alpha, Bravo].map(|team| instance.members.iter().filter(|seat| seat.member.team == Some(team)).count()), [4, 3]);
-        assert_eq!(instance.members[0].member.remotes.values().flatten().count(), 6, "the player sees every bot");
+        let teams = |instance: &Instance| [Alpha, Bravo].map(|team| instance.members.iter().filter(|seat| seat.member.team == Some(team)).count());
+        assert_eq!(teams(&instance), [1, 3]);
+        assert_eq!(instance.members[0].member.remotes.values().flatten().count(), 3, "the player sees every bot");
+        let events = &crate::build::season3().events;
+        let mut heard = |instance: &mut Instance, ticks: usize| {
+            for _ in 0..ticks { step(instance, 1); }
+            let mut reader = crate::wire::FrameReader::default();
+            while let Ok((_, frames)) = queue.try_recv() { reader.push(&frames); }
+            let mut kinds = Vec::new();
+            let mut seen = false;
+            while let Some(frame) = reader.next_frame().unwrap() {
+                let message = crate::wire::Message::parse(&frame).unwrap();
+                if Some(message.opcode) == events.game_mode_notification { kinds.push(crate::wire::Reader::new(&message.body).int().unwrap()); }
+                seen |= Some(message.opcode) == events.agent_visibility;
+            }
+            (kinds, seen)
+        };
+        assert_eq!(heard(&mut instance, 0), (vec![87], true), "the voice greets the player, who sees the bots' health");
         instance.publish_members();
         assert_eq!(instance.status.lock().unwrap().members, [1], "bots take no player's place");
-        let places: Vec<_> = (1..7).map(|index| player(&instance, index)).collect();
+        let places: Vec<_> = (1..4).map(|index| player(&instance, index)).collect();
         assert!(places.iter().all(|&(at, alive, _)| alive && at[2] < 240.), "{places:?}");
         step(&mut instance, 200);
         for (index, &(at, ..)) in places.iter().enumerate() {
-            assert!(distance(player(&instance, index + 1).0, at) < 0.1, "bots stand still");
+            assert!(distance(player(&instance, index + 1).0, at) < 0.1, "these bots stand still");
         }
         assert!(player(&instance, 0).1, "bots do not shoot");
+        assert_eq!(heard(&mut instance, 1900).0, [88], "the voice reminds the player of the switch");
         let admin = |instance: &mut Instance, verb: &str, args: &[&str]| {
             let (answer, mut result) = tokio::sync::oneshot::channel();
             let command = admin::Command::parse(verb, args).unwrap().unwrap();
             instance.handle(Input::Admin { conn: 1, command, answer });
             result.try_recv().unwrap()
         };
-        assert_eq!(admin(&mut instance, "botctl", &["list"]).unwrap()["bots"].as_array().unwrap().len(), 6);
+        assert_eq!(admin(&mut instance, "botctl", &["list"]).unwrap()["bots"].as_array().unwrap().len(), 3);
         assert!(admin(&mut instance, "score", &["1", "2"]).is_err(), "Practice has no score");
-        // Told to hold, the enemies shoot whom they see from where they stand.
-        let clip = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.inventory.held_weapon().unwrap().ammo.clip;
-        let full = clip(&instance, 4);
-        admin(&mut instance, "botctl", &["bravo", "mode", "hold"]).unwrap();
-        admin(&mut instance, "botctl", &["all", "godmode", "on"]).unwrap();
-        stand(&mut instance, [-757.6, 25.5, 250.]);
-        let mut shot = false;
-        for _ in 0..150 { step(&mut instance, 1); shot |= clip(&instance, 4) < full; }
-        assert!(shot, "a holding bot shoots");
-        assert!(distance(player(&instance, 4).0, places[3].0) < 0.1);
-        admin(&mut instance, "botctl", &["all", "godmode", "off"]).unwrap();
-        admin(&mut instance, "botctl", &["bravo", "mode", "passive"]).unwrap();
-        instance.members[0].member.gameplay.as_mut().unwrap().player.health = 100.;
         let weapon = crate::content::get().loadouts[0].primary.item_type;
-        let (at, _, incarnation) = places[5];
-        instance.damage_player(0, 6, weapon, PlayerHit { origin: HALL, impact: at, part: TargetPart::Body, amount: 1000., rewind: 0,
+        let (at, _, incarnation) = places[2];
+        instance.damage_player(0, 3, weapon, PlayerHit { origin: HALL, impact: at, part: TargetPart::Body, amount: 1000., rewind: 0,
             melee: false, hard_headed: false });
         step(&mut instance, 30);
-        assert!(!player(&instance, 6).1);
+        assert!(!player(&instance, 3).1);
         step(&mut instance, 90);
-        let (back, alive, reborn) = player(&instance, 6);
+        let (back, alive, reborn) = player(&instance, 3);
         assert!(alive && reborn > incarnation && distance(back, at) < 0.1, "a killed bot comes back to its place");
+        // Told to hold, the enemies attack whom they see.
+        admin(&mut instance, "botctl", &["bravo", "mode", "hold"]).unwrap();
+        stand(&mut instance, [-750.6, 25.5, 238.]);
+        let mut hurt = false;
+        for _ in 0..200 { step(&mut instance, 1); hurt |= instance.members[0].member.gameplay.as_ref().unwrap().player.health < 100.; }
+        assert!(hurt, "holding bots attack the player");
+        stand(&mut instance, HALL);
+        instance.members[0].member.gameplay.as_mut().unwrap().player.health = 100.;
+
+        // The client's use of the counter: agent, prop, component, state.
+        let press = |instance: &mut Instance| {
+            let mut w = crate::wire::Writer::default();
+            w.raw_id(LOCAL_PLAYER);
+            w.raw_id(Id::from_guid("2736B36561FBF9F4000B963528F592A4").unwrap());
+            w.int(0); w.int(0);
+            let frame = w.into_message(events.interaction.unwrap());
+            let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
+            instance.handle(Input::Client { conn: 1, event });
+        };
+        // Shooting: both teams fight each other and spare the player between them.
+        press(&mut instance);
+        press(&mut instance);
+        step(&mut instance, 30);
+        assert_eq!(teams(&instance), [4, 3], "one press switches once");
+        let mut deaths = 0;
+        for _ in 0..600 { step(&mut instance, 1); deaths += usize::from((1..7).any(|index| !player(&instance, index).1)); }
+        assert!(deaths > 0, "the bots shoot each other");
+        assert!(player(&instance, 0).1);
+        // Running: three enemies on their rounds.
+        press(&mut instance);
+        step(&mut instance, 60);
+        assert_eq!(teams(&instance), [1, 3]);
+        let mut travelled = [0.; 3];
+        for _ in 0..300 {
+            let before: [_; 3] = std::array::from_fn(|index| player(&instance, index + 1).0);
+            step(&mut instance, 1);
+            for (index, total) in travelled.iter_mut().enumerate() { *total += distance(player(&instance, index + 1).0, before[index]); }
+        }
+        assert!(travelled.iter().all(|&total| total > 25.), "{travelled:?}");
+        assert!((1..4).all(|index| instance_ability_zone::near_hall(player(&instance, index).0, 0.)));
+        // Skills: an enemy with its ability and one with its gadget.
+        press(&mut instance);
+        step(&mut instance, 60);
+        assert_eq!(teams(&instance), [1, 2]);
+        let ready = |instance: &Instance, index: usize| {
+            let member = &instance.members[index].member;
+            let player = &member.gameplay.as_ref().unwrap().player;
+            (player.abilities.ability_ready(member.build, &player.inventory, member.server_clock()).is_some(), player.inventory.gadget_item().is_some_and(|(_, _, clip)| clip > 0))
+        };
+        let (mut ability, mut gadget) = (false, false);
+        for _ in 0..600 { step(&mut instance, 1); ability |= !ready(&instance, 1).0; gadget |= !ready(&instance, 2).1; }
+        assert!(ability && gadget, "the bots use what they carry: {ability} {gadget}");
+        press(&mut instance);
+        step(&mut instance, 30);
+        assert_eq!(teams(&instance), [1, 3], "round again");
+        assert_eq!(admin(&mut instance, "abilityzone", &["running"]).unwrap()["behaviour"], "running");
+        assert!(super::super::admin::Command::parse("abilityzone", &["dancing"]).is_err());
         stand(&mut instance, crate::content::get().practice_zone.spawn.position);
         step(&mut instance, 2);
+        assert!(admin(&mut instance, "abilityzone", &["next"]).is_err(), "nobody is there");
         assert_eq!(instance.members.len(), 1, "the bots leave with the last player");
         assert!(instance.members[0].member.remotes.is_empty());
         // The host can turn them off.

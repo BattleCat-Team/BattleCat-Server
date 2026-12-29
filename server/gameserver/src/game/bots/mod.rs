@@ -30,7 +30,7 @@ use super::match_world::Plan;
 use super::world::{World, WorldKind};
 use super::{ClientEvent, Member, practice};
 
-pub use brain::{Brain, CROUCHED_SCALE, ControlMode, ForceUse, Roam, Soldier};
+pub use brain::{Brain, CROUCHED_SCALE, ControlMode, Drill, ForceUse, Roam, Soldier};
 
 /// Bot connection numbers stay clear of QUIC's connection IDs.
 static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
@@ -281,10 +281,12 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     recruit(build, Some(plan), side, spawn, preset, heroes, roster, log)
 }
 
-/// A bot of `side` that stands still at `spawn` in the Practice Zone, ready and with its kit chosen.
-pub fn practice_member(build: &'static Build, side: super::team::Team, spawn: content::Spawn, roster: &mut Roster, log: EventLog) -> anyhow::Result<Member> {
+/// A bot of `side` that does a drill at `spawn` in the Practice Zone, ready and with its kit chosen.
+pub fn practice_member(build: &'static Build, side: super::team::Team, spawn: content::Spawn, drill: Drill, roster: &mut Roster, log: EventLog) -> anyhow::Result<Member> {
     let mut member = recruit(build, None, side, spawn, Preset::Fixed(Difficulty::Medium), false, roster, log)?;
-    member.brain.as_mut().expect("a bot").set_control_mode(ControlMode::Passive);
+    member.brain.as_mut().expect("a bot").set_drill(drill);
+    let gameplay = member.gameplay.as_mut().expect("a bot plays");
+    gameplay.player.set_infinite_ammo(build, true, &member.ids); // A bot has no client: nothing to send.
     Ok(member)
 }
 
@@ -319,7 +321,9 @@ fn recruit(build: &'static Build, plan: Option<Plan>, side: super::team::Team, s
     if plan.is_none() { member.gameplay.as_mut().expect("a bot plays").place_practice_bot(spawn); }
 
     let abilities: Vec<Id> = content::get().faction(look.faction).context("bot faction")?.abilities.iter().copied()
-        .filter(|ability| build.ability_mechanics.contains(ability)).collect();
+        .filter(|ability| build.ability_mechanics.contains(ability))
+        // Hijack needs a player's device to work on; in Practice a bot shows its ability without one.
+        .filter(|&ability| plan.is_some() || !matches!(content::get().ability(ability).and_then(|data| data.mechanic), Some(content::Mechanic::Hijack(_)))).collect();
     anyhow::ensure!(!abilities.is_empty(), "bot faction {} has no supported ability", look.faction);
     let ability = abilities[brain.pick(abilities.len())];
     let snipers = roster.snipers[team];

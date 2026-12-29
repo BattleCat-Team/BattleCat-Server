@@ -31,7 +31,7 @@ impl Instance {
         if let Input::Admin { command, .. } = &input {
             use admin::Command::*;
             // Practice has bots too.
-            let of_match = matches!(command, BotAmmo(_) | Bots(_) | BotControl { .. })
+            let of_match = matches!(command, BotAmmo(_) | Bots(_) | BotControl { .. } | AbilityZone(_))
                 || self.match_flow.is_some() && matches!(command, TimeLeft(_) | FastMatch | Score(..));
             if of_match || matches!(command, Team(_) | TeamSync) {
                 let Input::Admin { command, answer, .. } = input else { unreachable!() };
@@ -141,6 +141,8 @@ impl Instance {
             self.swap_weapon(index, body);
         } else if self.bomb.is_some() && Some(opcode) == events.interaction {
             self.bomb_interaction(index, body);
+        } else if Some(opcode) == events.interaction && self.is_practice() {
+            self.ability_zone_interaction(index, body);
         } else {
             return false;
         }
@@ -300,7 +302,10 @@ impl Instance {
         }
         let (late, shots): (Vec<_>, Vec<_>) = gameplay.take_shots().into_iter().partition(|shot| shot.late.is_some());
         for shot in late { self.damage_players(index, &shot); }
-        if !shots.is_empty() { self.hear_shots(index, &shots); }
+        if !shots.is_empty() {
+            self.hear_shots(index, &shots);
+            self.shoot_ability_switch(index, &shots);
+        }
         for shot in shots {
             self.damage_deployments(index, &shot);
             self.damage_field_objects(index, &shot);

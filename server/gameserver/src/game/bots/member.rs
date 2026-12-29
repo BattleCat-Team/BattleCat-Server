@@ -175,7 +175,9 @@ impl Member {
         let kit = kit(build, gameplay, now);
         let can_see = !gameplay.is_blinded(now) && player.alive();
         if !can_see { brain.clear_sight_cache(); }
-        let enemies: Vec<Soldier> = scene.others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| Soldier {
+        let spares_players = brain.drilling();
+        let enemies: Vec<Soldier> = scene.others.iter().filter(|other| other.team.is_some() && other.team != team
+            && !(other.player && spares_players)).map(|other| Soldier {
             conn: other.conn,
             player: other.player,
             entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),

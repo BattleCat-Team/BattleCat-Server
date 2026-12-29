@@ -289,6 +289,25 @@ fn notification(opcode: u16, ids: &IdTable, kind: i32, agent: Id, entity: Id, va
     w.into_message(opcode)
 }
 
+/// What the Practice Zone's voice says about the "Abilities & Ultras" area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AbilityZoneNotice {
+    /// A player came in (`PZ_AbilityUltraEntry`).
+    Entered,
+    /// The player has not changed the bots' behaviour for a while (`PZ_BotSwitch`).
+    SwitchReminder,
+}
+
+pub(super) fn ability_zone_notification(build: &Build, ids: &IdTable, notice: AbilityZoneNotice) -> Vec<u8> {
+    const AREA: i32 = 3;
+    let Some(opcode) = build.events.game_mode_notification else { return Vec::new() };
+    let kind = match notice {
+        AbilityZoneNotice::Entered => 87, // InteractionStarted
+        AbilityZoneNotice::SwitchReminder => 88, // InteractionReminder
+    };
+    notification(opcode, ids, kind, Id::NULL, Id::NULL, AREA)
+}
+
 /// Hot Shot's notifications (`TrophyHunter_*`), which its HUD lists and voices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HotShotNotice {

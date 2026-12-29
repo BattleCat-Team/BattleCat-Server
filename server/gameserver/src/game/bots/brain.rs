@@ -2,11 +2,13 @@
 //! waypoints, fight the enemy it sees with the difficulty profile's spring-damped aim, aim
 //! error and shoot thresholds, reload and respawn.
 
+mod drill;
 mod noticing;
 mod routing;
 mod tactics;
 mod thinking;
 mod walking;
+pub use drill::Drill;
 
 use std::f32::consts::{PI, TAU};
 
@@ -791,6 +793,8 @@ pub struct Brain {
     control_mode: ControlMode,
     move_goal: Option<[f32; 3]>,
     force_use: Option<ForceUse>,
+    drill: Option<Drill>,
+    next_cast_at: Option<u64>,
     random: Random,
     sequence: i32,
     clock: Option<u64>,
@@ -953,7 +957,7 @@ impl Brain {
             tactical: random.unit(),
             objective_drive: random.unit(),
         };
-        Self { place: None, last_record: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
+        Self { place: None, last_record: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, drill: None, next_cast_at: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, origin: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
             blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
@@ -1047,6 +1051,7 @@ impl Brain {
 
     pub fn set_control_mode(&mut self, mode: ControlMode) {
         self.control_mode = mode;
+        self.drill = None;
         match mode {
             ControlMode::Auto => {
                 self.move_goal = None;

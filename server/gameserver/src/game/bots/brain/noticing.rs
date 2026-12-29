@@ -37,6 +37,7 @@ impl Brain {
     pub(super) fn decide(&mut self, me: &Me, world: &World, roam: &mut Roam) {
         let now = me.now;
         self.decided_at = now;
+        if self.follow_drill(me, world, roam) { return; }
         if self.control_mode == ControlMode::Passive {
             self.target = None;
             self.reset_tactics();
@@ -60,7 +61,7 @@ impl Brain {
         roam.decay();
         self.report_target(me, world, roam);
         self.reload_idle(me);
-        self.use_utility(me, world, roam);
+        if !self.sparring() { self.use_utility(me, world, roam); }
         self.plan_route(me, world, roam);
         self.look_out(me, world, roam);
         self.update_idle_scan(me.now, world, roam);
