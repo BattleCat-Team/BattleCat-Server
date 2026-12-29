@@ -5086,6 +5086,7 @@ mod tests {
         escort.open_defenders();
         escort.open_attackers(start);
         escort.tick(start, &[(2, plan.team, escort.position())]);
+        escort.tick(start + Duration::from_millis(1100), &[(2, plan.team, escort.position())]);
         let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Medium.into())));
         let mut instance = instance(WorldKind::Match, Some(flow), vec![Seat { member, outgoing, slot: 0 }], &log);
         instance.escort = Some(escort);
@@ -5142,6 +5143,7 @@ mod tests {
         escort.open_defenders();
         escort.open_attackers(start);
         escort.tick(start, &[(2, plan.team, escort.position())]);
+        escort.tick(start + Duration::from_millis(1100), &[(2, plan.team, escort.position())]);
         assert_eq!(escort.tick(now, &[]).reached, Some(0));
         let sector = escort.respawn_sector(plan.team);
         let mut instance = instance(WorldKind::Match, Some(flow), vec![Seat { member, outgoing, slot: 0 }], &log);

@@ -69,6 +69,8 @@ pub struct Escort {
     hold_until: Option<Instant>,
     /// When an attacker last stood at the payload; play start counts as one.
     last_escort: Option<Instant>,
+    /// Power and retreat state, following `bhv_payload.mbehavior`.
+    power: Power,
     /// Signed metres per second; negative rolls back.
     speed: f32,
     last_tick: Option<Instant>,
@@ -90,6 +92,19 @@ pub struct Escort {
     finish: Option<Finish>,
 }
 
+/// `bhv_payload.mbehavior`'s power and retreat state machine (`CanMove` / `MovingBack`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Power {
+    /// Powered down (`CanMove == false`): waits `move_back_delay_ms` before retreating when past the last checkpoint.
+    Off { since: Option<Instant> },
+    /// An attacker arrived while powered down (`Turning On`): waits `start_delay_ms` before moving forward.
+    Starting { until: Instant },
+    /// Powered on (`CanMove == true`): moves forward when uncontested; powers down after `turn_off_delay_ms` idle.
+    On { idle_since: Option<Instant> },
+    /// Rolling back toward the last checkpoint at `-move_back_speed`.
+    Retreating,
+}
+
 /// `scr_pvp_ESC_BigDogFinish`'s `Animation` argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Finish {
@@ -106,7 +121,7 @@ impl Escort {
         let mut stations = vec![0.];
         for leg in data.path.windows(2) { stations.push(stations.last().expect("first station") + distance(leg[0], leg[1])); }
         Self { data, rules, length: *stations.last().expect("a path"), stations, attacker: Team::Alpha, distance: 0.,
-            reached: 0, opened: Vec::new(), hold_until: None, last_escort: None, speed: 0.,
+            reached: 0, opened: Vec::new(), hold_until: None, last_escort: None, power: Power::Off { since: None }, speed: 0.,
             last_tick: None, last_sync: None, attackers: Vec::new(),
             defenders: Vec::new(), defenders_out: false, attackers_out: false, reported_score: 0, created: false,
             escorting: Vec::new(), defending: Vec::new(), assisting: Vec::new(), finish: None }
@@ -135,10 +150,11 @@ impl Escort {
         self.defenders_out
     }
 
-    /// Play starts: the attackers' doors open and the roll-back delay begins.
+    /// Play starts: the attackers' doors open.
     pub fn open_attackers(&mut self, now: Instant) {
         self.attackers_out = true;
         self.last_escort = Some(now);
+        self.power = Power::Off { since: Some(now) };
     }
 
     /// Spawn phase: the checkpoints reached before the destination.
@@ -343,15 +359,15 @@ impl Escort {
 
         let floor = self.floor();
         let holding = self.hold_until.is_some_and(|until| now < until);
-        let idle = self.last_escort.is_some_and(|last| now.duration_since(last) >= Duration::from_millis(self.rules.move_back_delay_ms));
         let speed = if update.delivered || holding {
             0.
-        } else if !self.attackers.is_empty() {
-            if self.defenders.is_empty() { self.escort_speed(self.attackers.len()) } else { 0. }
-        } else if idle && self.distance > floor {
-            -self.rules.speed
         } else {
-            0.
+            self.step_power(now, floor);
+            match self.power {
+                Power::On { .. } if !self.attackers.is_empty() && self.defenders.is_empty() => self.escort_speed(self.attackers.len()),
+                Power::Retreating => -self.rules.move_back_speed,
+                _ => 0.,
+            }
         };
         if speed < 0. && self.speed >= 0. {
             let defenders = soldiers.iter().filter(|(_, team, _)| *team == defender).map(|&(conn, ..)| conn);
@@ -409,12 +425,56 @@ impl Escort {
         checkpoint.distance.min(self.length)
     }
 
+    /// Advances `bhv_payload.mbehavior`'s power and retreat state machine for this tick.
+    fn step_power(&mut self, now: Instant, floor: f32) {
+        let has_attacker = !self.attackers.is_empty();
+        let start_delay = Duration::from_millis(self.rules.start_delay_ms);
+        let turn_off_delay = Duration::from_millis(self.rules.turn_off_delay_ms);
+        let move_back_delay = Duration::from_millis(self.rules.move_back_delay_ms);
+        self.power = match self.power {
+            Power::Off { since } => {
+                if has_attacker {
+                    if start_delay.is_zero() { Power::On { idle_since: None } } else { Power::Starting { until: now + start_delay } }
+                } else if self.distance > floor {
+                    let since = since.unwrap_or(now);
+                    if now.saturating_duration_since(since) >= move_back_delay { Power::Retreating } else { Power::Off { since: Some(since) } }
+                } else {
+                    Power::Off { since: Some(now) }
+                }
+            }
+            Power::Starting { until } => {
+                if !has_attacker { Power::Off { since: Some(now) } }
+                else if now >= until { Power::On { idle_since: None } }
+                else { Power::Starting { until } }
+            }
+            Power::On { idle_since } => {
+                if has_attacker {
+                    Power::On { idle_since: None }
+                } else {
+                    let since = idle_since.unwrap_or(now);
+                    if now.saturating_duration_since(since) >= turn_off_delay { Power::Off { since: Some(now) } }
+                    else { Power::On { idle_since: Some(since) } }
+                }
+            }
+            Power::Retreating => {
+                if has_attacker {
+                    if start_delay.is_zero() { Power::On { idle_since: None } } else { Power::Starting { until: now + start_delay } }
+                } else if self.distance <= floor {
+                    Power::Off { since: Some(now) }
+                } else {
+                    Power::Retreating
+                }
+            }
+        };
+    }
+
     fn advance(&mut self, now: Instant, by: f32, update: &mut Update) {
         if by == 0. { return; }
         let mut to = (self.distance + by).clamp(self.floor(), self.length);
         if let Some(checkpoint) = self.data.checkpoints.get(self.reached).filter(|checkpoint| to >= self.checkpoint_at(checkpoint)) {
             to = self.checkpoint_at(checkpoint);
             self.hold_until = Some(now + Duration::from_millis(checkpoint.waiting_ms));
+            self.power = Power::Off { since: Some(now) };
             update.reached = Some(self.reached);
             self.reached += 1;
             self.opened.push(super::zone_control::cooldown_deadline(CHECKPOINT_DOOR_COOLDOWN_S));
@@ -762,8 +822,11 @@ mod tests {
         let mut now = crate::game::time::now();
         assert_eq!(escort.tick(now, &[(1, Team::Alpha, escort.position())]), Update::default(), "nothing moves before play");
         escort.open_attackers(now);
+        // Power on (`Escort_StartDelay` 1.1 s), then push for 10 s at 2 m/s.
+        run(&mut escort, &mut now, 1.2, &[(1, Team::Alpha, [0.; 3])]);
+        let started = escort.distance;
         run(&mut escort, &mut now, 10., &[(1, Team::Alpha, [0.; 3])]);
-        assert!((escort.distance - 19.8).abs() < 0.3, "{}", escort.distance);
+        assert!((escort.distance - started - 20.).abs() < 0.3, "{}", escort.distance - started);
         let at = escort.distance;
         run(&mut escort, &mut now, 5., &[(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [0.; 3])]);
         assert!((escort.distance - at).abs() < 0.25, "a contest stops it");
@@ -816,6 +879,9 @@ mod tests {
         let mut escort = esperanza();
         let mut now = crate::game::time::now();
         escort.open_attackers(now);
+        // Power the payload on, then step away briefly (still within `turn_off_delay_ms`) so the next step in starts immediately.
+        run(&mut escort, &mut now, 1.2, &[(1, Team::Alpha, [0.; 3])]);
+        run(&mut escort, &mut now, 0.1, &[]);
         let interval = Duration::from_millis(33);
         for (offset, speed_change, occupied) in [
             (-0.05, Some(2.), true),
@@ -838,21 +904,22 @@ mod tests {
         let mut now = crate::game::time::now();
         escort.open_attackers(now);
         let first = escort.data.checkpoints[0].distance;
-        let updates = run(&mut escort, &mut now, first / 2. + 1., &[(1, Team::Alpha, [0.; 3])]);
+        let updates = run(&mut escort, &mut now, first / 2. + 3., &[(1, Team::Alpha, [0.; 3])]);
         assert_eq!(updates.iter().filter_map(|u| u.reached).collect::<Vec<_>>(), [0]);
         assert_eq!((escort.distance, escort.phase(), escort.respawn_sector(Team::Alpha), escort.respawn_sector(Team::Bravo)), (first, 1, 2, 3));
         assert_eq!(escort.bonus(0), Duration::from_secs(120));
-        // It waits at the checkpoint, then rolls back only to it once left alone.
+        // It waits at the checkpoint, then powers on and moves past it; once left alone for 30 s (10 s turn-off + 20 s
+        // move-back delay), it rolls back at 0.5 m/s and stops at the checkpoint.
         run(&mut escort, &mut now, 4., &[(1, Team::Alpha, [0.; 3])]);
         assert_eq!(escort.distance, first);
-        run(&mut escort, &mut now, 3., &[(1, Team::Alpha, [0.; 3])]);
+        run(&mut escort, &mut now, 4., &[(1, Team::Alpha, [0.; 3])]);
         assert!(escort.distance > first);
         let away = [(1, Team::Alpha, [0., -100., 0.])];
-        run(&mut escort, &mut now, 19., &away);
+        run(&mut escort, &mut now, 29., &away);
         let pushed = escort.distance;
         assert!(pushed > first);
         let pushed_score = escort.reported_score;
-        let updates = run(&mut escort, &mut now, 10., &away);
+        let updates = run(&mut escort, &mut now, 20., &away);
         assert_eq!(escort.distance, first, "rolled back to the checkpoint");
         // The HUD percentage follows the payload back down.
         let first_score = (first / escort.length * SCORE_SCALE) as i32;
@@ -884,6 +951,7 @@ mod tests {
         let mut escort = esperanza();
         let mut now = crate::game::time::now();
         escort.open_attackers(now);
+        run(&mut escort, &mut now, 1.2, &[(1, Team::Alpha, [0.; 3])]);
         let mut updates = run(&mut escort, &mut now, 10., &[(1, Team::Alpha, [0.; 3])]);
         assert!((9..=10).contains(&count(&updates, 1, Kind::EscortingPayload)), "a second at the moving payload is one event");
         updates = run(&mut escort, &mut now, 5., &[(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [0.; 3])]);
@@ -897,10 +965,10 @@ mod tests {
         assert_eq!((count(&updates, 1, Kind::PayloadReachedCheckpoint), count(&updates, 3, Kind::PayloadCheckpointAssist)), (1, 1));
         assert_eq!(count(&updates, 1, Kind::PayloadCheckpointAssist), 0);
         assert_eq!(escort.distance, first);
-        // Pushed past it and left alone, the payload rolls back: the defenders earn the retreat, an attacker stops it.
+        // Pushed past it and left alone for 30 s (10 s turn-off + 20 s move-back), the payload rolls back: the defenders earn the retreat, an attacker stops it.
         run(&mut escort, &mut now, 8., &[(1, Team::Alpha, [0.; 3])]);
         let away = [(1, Team::Alpha, [0., -100., 0.]), (2, Team::Bravo, [0., -100., 0.])];
-        let updates = run(&mut escort, &mut now, 21., &away);
+        let updates = run(&mut escort, &mut now, 31., &away);
         assert_eq!(count(&updates, 2, Kind::PayloadRetreatInitiated), 1);
         let updates = run(&mut escort, &mut now, 0.3, &[(1, Team::Alpha, [0.; 3])]);
         assert_eq!(count(&updates, 1, Kind::PayloadRetreatStopped), 1);
@@ -1015,14 +1083,25 @@ mod tests {
         let mut now = crate::game::time::now();
         escort.open_attackers(now);
         let attackers = [(1, Team::Alpha, [0.; 3])];
-        let push = run(&mut escort, &mut now, 0.1, &attackers);
+        // `Escort_StartDelay` (1.1 s) holds the powered-down payload before moving forward.
+        let warmup = run(&mut escort, &mut now, 1., &attackers);
+        assert!(warmup.iter().all(|update| update.speed.is_none()), "still turning on");
+        let push = run(&mut escort, &mut now, 0.3, &attackers);
         assert!(push.iter().any(|update| update.speed == Some(2.)));
         let steady = run(&mut escort, &mut now, 1., &attackers);
         assert!(steady.iter().any(|update| update.motion));
         assert!(steady.iter().all(|update| update.speed.is_none()));
 
-        let rollback = run(&mut escort, &mut now, 20., &[]);
-        assert!(rollback.iter().any(|update| update.speed == Some(-2.)));
+        // Leaving for 9 s keeps it powered on (`turn_off_delay_ms` = 10 s), so returning resumes immediately without `start_delay_ms`.
+        run(&mut escort, &mut now, 9., &[]);
+        let instant_resume = run(&mut escort, &mut now, 0.2, &attackers);
+        assert!(instant_resume.iter().any(|update| update.speed == Some(2.)));
+
+        // Leaving for 10 s (turn-off) + 20 s (move-back delay) = 30 s starts retreat at `-0.5` m/s.
+        let before_retreat = run(&mut escort, &mut now, 29.5, &[]);
+        assert!(before_retreat.iter().all(|update| update.speed != Some(-0.5)));
+        let rollback = run(&mut escort, &mut now, 1., &[]);
+        assert!(rollback.iter().any(|update| update.speed == Some(-0.5)));
         let build = season3();
         let mut ids = IdTable::default();
         ids.add(&escort.ids());
@@ -1032,17 +1111,37 @@ mod tests {
         assert_eq!(speed.opcode, build.events.npc_spline_speed.unwrap());
         let mut r = Reader::new(&speed.body);
         assert_eq!(r.uint().unwrap(), ids.index(PAYLOAD).unwrap());
-        assert_eq!(r.f32().unwrap(), -2.);
+        assert_eq!(r.f32().unwrap(), -0.5);
         assert_eq!(r.finite_vec3().unwrap(), escort.position());
         assert_eq!(r.f32().unwrap(), escort.progress());
         assert_eq!(r.position(), speed.body.len());
         assert!(frames.next_frame().unwrap().is_none());
-        let stop = run(&mut escort, &mut now, 2., &[]);
+        let stop = run(&mut escort, &mut now, 10., &[]);
         assert!(stop.iter().any(|update| update.speed == Some(0.)));
         assert_eq!(escort.distance(), 0.);
         escort.start_round(Team::Bravo);
         assert_eq!(escort.speed, 0.);
         assert_eq!(escort.position(), escort.point_at(0.));
+    }
+
+    #[test]
+    fn aborting_power_on_restarts_only_the_move_back_delay() {
+        let mut escort = esperanza();
+        let mut now = crate::game::time::now();
+        escort.open_attackers(now);
+        let attackers = [(1, Team::Alpha, [0.; 3])];
+        run(&mut escort, &mut now, 4., &attackers);
+        // Power down and start retreating after 30 s.
+        run(&mut escort, &mut now, 31., &[]);
+        assert_eq!(escort.speed, -0.5);
+        // An attacker touches the payload for 0.5 s (< 1.1 s start delay) and leaves: retreat stops immediately,
+        // `CanMove` stays false, and retreat resumes after 20 s (`move_back_delay_ms`) rather than 30 s.
+        run(&mut escort, &mut now, 0.5, &attackers);
+        assert_eq!(escort.speed, 0.);
+        let waiting = run(&mut escort, &mut now, 19.5, &[]);
+        assert!(waiting.iter().all(|update| update.speed != Some(-0.5)));
+        let resumed = run(&mut escort, &mut now, 1., &[]);
+        assert!(resumed.iter().any(|update| update.speed == Some(-0.5)));
     }
 
     #[test]

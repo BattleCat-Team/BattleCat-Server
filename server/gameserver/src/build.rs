@@ -974,10 +974,16 @@ pub struct EscortRules {
     pub speed: f32,
     /// `Escort_SpeedMultiplier2P` and `Escort_SpeedMultiplier3P`: two, and three or more attackers.
     pub speed_multipliers: [f32; 2],
+    /// `Escort Move Back Speed`, metres per second while retreating (`bhv_payload.mbehavior`).
+    pub move_back_speed: f32,
     /// `Escort_Radius` and `Escort_Height`: the cylinder around the payload where soldiers escort or block it.
     pub radius: f32,
     pub height: f32,
-    /// `Escort_MoveBackDelay`: the payload rolls back after this long without an attacker at it.
+    /// `Escort_StartDelay`: how long a powered-down payload takes to power on when an attacker arrives.
+    pub start_delay_ms: u64,
+    /// `Escort_TurnOffDelay`: how long an active payload stays powered on without an attacker before turning off.
+    pub turn_off_delay_ms: u64,
+    /// `Escort_MoveBackDelay`: a powered-down payload rolls back after this long without an attacker.
     pub move_back_delay_ms: u64,
     /// `scr_pvp_ESC_BigDogFinish`: the payload's animation at the end of a round.
     pub finish_script: Id,
