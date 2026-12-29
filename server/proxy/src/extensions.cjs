@@ -127,10 +127,6 @@ class ExtensionHub {
     this.watchedAt = -Infinity;
   }
 
-  get spilloverMs() {
-    return this.ext?.spilloverMs ?? 20_000;
-  }
-
   get localRegion() {
     return this.ext?.localRegion ?? "EU";
   }
@@ -673,7 +669,7 @@ class ExtensionHub {
     return this.localRegion;
   }
 
-  /// Lowest measured ping a player has to any online server in `region`, for spillover ranking.
+  /// Lowest measured ping a player has to any online server in `region`, for ranking the other regions.
   pingForRegion(pings, region) {
     if (!pings || typeof pings !== "object") return Infinity;
     let best = Infinity;
@@ -718,8 +714,11 @@ class ExtensionHub {
   }
 
   /// Picks the optimal extension VPS for a match lobby by minimizing average + worst-case player ping.
-  chooseForLobby(members, build, fallbackEndpoint) {
-    const pool = this.candidates(build, fallbackEndpoint, Math.max(1, members.length)).filter((c) => this.canReach(members, c.id));
+  /// Stays in `region` if one is given, unless no server there can take the match.
+  chooseForLobby(members, build, fallbackEndpoint, region = null) {
+    const everywhere = this.candidates(build, fallbackEndpoint, Math.max(1, members.length)).filter((c) => this.canReach(members, c.id));
+    const regional = region ? everywhere.filter((c) => c.region.toLowerCase() === region.toLowerCase()) : [];
+    const pool = regional.length ? regional : everywhere;
     if (!pool.length) return { id: "local", region: this.localRegion, endpoint: fallbackEndpoint };
     // Honor a shared manual override if every member requested the same specific region/extension.
     const manual = members.map((m) => typeof m.manualRegion === "string" ? m.manualRegion.trim().toLowerCase() : "");
@@ -825,7 +824,6 @@ class ExtensionHub {
       port: this.port,
       localRegion: this.localRegion,
       localLabel: this.localLabel,
-      spilloverSeconds: Math.round(this.spilloverMs / 1000),
       enforceVersion: this.ext?.enforceVersion !== false,
       requiredVersion: this.ext?.requiredVersion ?? null,
       workers: [...this.workers.values()].map((w) => ({

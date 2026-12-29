@@ -80,13 +80,13 @@ class Matchmaking {
     return { mode: mode.key, map: map.key, capacity };
   }
 
-  create(build, mode, map, capacity, { automatic = false, playlist = null, choices = null, p2p = false, region = null } = {}) {
+  create(build, mode, map, capacity, { automatic = false, playlist = null, choices = null, p2p = false, region = null, anyRegion = false } = {}) {
     const plan = this.plan(build, mode, map, capacity);
     this.prune();
     if (this.lobbies.size >= this.limit) throw Error("Lobby limit reached");
     const now = this.clock();
     const lobby = { id: randomUUID(), build, ...plan, automatic, playlist, p2p: Boolean(p2p),
-      ...(region ? { region } : {}), createdAt: now, expires: now + this.lobbyMs, members: new Map() };
+      ...(region ? { region, anyRegion } : {}), createdAt: now, expires: now + this.lobbyMs, members: new Map() };
     lobby.definition = playlist ? this.playlists.definition(build, playlist) : null;
     const own = this.pool(build, [map], [mode], true);
     lobby.ballot = new Ballot(choices ?? own, playlist ? this.pool(build, playlist.maps, playlist.modes) : own, this.choose);
@@ -180,39 +180,15 @@ class Matchmaking {
     });
     // A party can run on P2P only when every member is P2P-capable; mixed parties play on Dedicated.
     const poolP2p = members.every(member => member.p2p);
-    const lateJoined = this.onLateJoin?.(members, selected, party);
-    if (lateJoined) return lateJoined;
-    // Prioritize filling existing lobbies (Dedicated lobbies accept both Dedicated and P2P players;
-    // P2P lobbies only accept P2P-capable players). When extensions are active, prefer same-region
-    // lobbies first and spill over after spilloverMs to the lowest-ping cross-region lobby.
-    const preferredRegion = this.extensions ? members[0].region : null;
-    const eligibleLobbies = [...this.lobbies.values()]
-      .filter(lobby => lobby.build === build &&
-        (!lobby.p2p || poolP2p) &&
-        accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity));
-    const byFillThenMode = (a, b) => (b.members.size - a.members.size) ||
-      ((Boolean(b.p2p) === poolP2p ? 1 : 0) - (Boolean(a.p2p) === poolP2p ? 1 : 0));
+    // Quick Play searches the player's region first and then every other one; any other choice of playlists stays in it.
+    const region = this.extensions ? (members.find(member => !member.follower) ?? members[0]).region : null;
+    const quickPlay = this.isQuickPlay(offered, selected);
     let lobby;
-    if (preferredRegion) {
-      const sameRegion = eligibleLobbies
-        .filter(item => !item.region || item.region.toLowerCase() === preferredRegion.toLowerCase())
-        .sort(byFillThenMode)[0];
-      if (sameRegion) {
-        lobby = sameRegion;
-      } else {
-        const now = this.clock();
-        const spilloverMs = this.extensions.spilloverMs;
-        lobby = eligibleLobbies
-          .filter(item => item.ballot.state !== "waiting" || now - (item.gatheringSince ?? item.createdAt ?? now) >= spilloverMs)
-          .sort((a, b) => {
-            const pa = this.extensions.pingForRegion(members[0].pings, a.region);
-            const pb = this.extensions.pingForRegion(members[0].pings, b.region);
-            if (pa !== pb) return pa - pb;
-            return byFillThenMode(a, b);
-          })[0];
-      }
-    } else {
-      lobby = eligibleLobbies.sort(byFillThenMode)[0];
+    for (const near of quickPlay && region ? [region, null] : [region]) {
+      const lateJoined = this.onLateJoin?.(members, selected, party, near);
+      if (lateJoined) return lateJoined;
+      lobby = this.findLobby(members, build, poolP2p, accepts, near);
+      if (lobby) break;
     }
     if (!lobby) {
       const eligible = selected.filter(p => placeTeams(members, p.maximumPlayers));
@@ -222,7 +198,7 @@ class Matchmaking {
       const choices = candidates(pool, this.choose);
       if (pool.length > 2) choices.push({ random: true, mapId: catalog.randomVoteId, modeId: "0".repeat(32), itemIndex: -1 });
       const { map, mode } = choices[0];
-      lobby = this.create(build, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices, p2p: poolP2p, region: preferredRegion });
+      lobby = this.create(build, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices, p2p: poolP2p, region, anyRegion: quickPlay });
     }
     if (!lobby.playlist) {
       lobby.playlist = selected.find(p => p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
@@ -230,6 +206,11 @@ class Matchmaking {
       const pool = this.pool(lobby.build, lobby.playlist.maps, lobby.playlist.modes);
       const choice = pool.find(p => p.map === lobby.map && p.mode === lobby.mode);
       lobby.ballot = new Ballot([choice], pool, this.choose);
+    }
+    // The first player who stays in a region settles where the lobby's match runs.
+    if (region && !quickPlay && (lobby.anyRegion || !lobby.region)) {
+      lobby.region = region;
+      lobby.anyRegion = false;
     }
     for (const member of members) {
       member.lobby = lobby.id;
@@ -240,6 +221,28 @@ class Matchmaking {
     this.openVote(lobby);
     this.notify(lobby, except);
     return playerCount(lobby.members.size);
+  }
+
+  /// Whether a search is the home screen's Quick Play. The client sends it as a custom playlist of every unranked
+  /// playlist, so a player who selects all of them in the Play menu searches the same way.
+  isQuickPlay(offered, selected) {
+    const unranked = offered.filter(playlist => playlist.screen === 3);
+    return unranked.length > 1 && unranked.every(playlist => selected.includes(playlist));
+  }
+
+  /// The fullest lobby `members` can join in `region`, or in any region without one. Dedicated lobbies take P2P players
+  /// too; P2P lobbies only take P2P-capable players. A lobby of Quick Play searches alone can still move to `region`.
+  findLobby(members, build, poolP2p, accepts, region) {
+    const searcher = members.find(member => !member.follower) ?? members[0];
+    const inRegion = lobby => !lobby.region || lobby.region.toLowerCase() === region?.toLowerCase();
+    const ping = lobby => this.extensions ? this.extensions.pingForRegion(searcher.pings, lobby.region) : 0;
+    return [...this.lobbies.values()]
+      .filter(lobby => lobby.build === build && (!lobby.p2p || poolP2p) && (!region || inRegion(lobby) || lobby.anyRegion) &&
+        accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity))
+      .map(lobby => ({ lobby, near: inRegion(lobby), ping: ping(lobby) }))
+      .sort((a, b) => (b.near - a.near) || (a.near || a.ping === b.ping ? 0 : a.ping - b.ping) ||
+        (b.lobby.members.size - a.lobby.members.size) ||
+        ((Boolean(b.lobby.p2p) === poolP2p) - (Boolean(a.lobby.p2p) === poolP2p)))[0]?.lobby;
   }
 
   /// The lobby first gathers players ("Creating match"), then they vote. Returns whether the vote opened.

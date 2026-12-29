@@ -43,7 +43,7 @@ function nextLine(sock) {
   });
 }
 
-test("ExtensionHub authenticates workers, routes closest VPS, and supports region-first matchmaking with spillover", async (t) => {
+test("ExtensionHub authenticates workers, routes closest VPS, and keeps a playlist search in its region", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-ext-"));
   let now = Date.now();
   const key = ticketKey("11".repeat(32));
@@ -64,7 +64,6 @@ test("ExtensionHub authenticates workers, routes closest VPS, and supports regio
       localRegion: "EU",
       localLabel: "EU (Main)",
       localPingPort: 443,
-      spilloverMs: 20_000,
       tlsCert: path.join(CERTS_DIR, "probe-server.pem"),
       tlsKey: path.join(CERTS_DIR, "probe-server-key.pem"),
       rules: { XD_GAMESERVER_HIT_CHECKS: "Block", XD_GAMESERVER_TICK_RATE: "30" },
@@ -150,8 +149,7 @@ test("ExtensionHub authenticates workers, routes closest VPS, and supports regio
     assert.ok((await askHub(to, line)).error, `${to}: ${line}`);
   }
 
-  // 5) Region-aware matchmaking: prefers same region before spillover, spills over after spilloverMs,
-  // and MatchAllocations hosts the match on the optimal extension VPS.
+  // 5) A playlist search stays in its region; Quick Play fills lobbies of other regions; MatchAllocations hosts the match on the optimal extension VPS.
   const playlists = new Playlists(SERVER_INI);
   const matchmaking = new Matchmaking({
     limit: 64,
@@ -176,6 +174,7 @@ test("ExtensionHub authenticates workers, routes closest VPS, and supports regio
   });
   const tdm = playlists.forBuild("main_1963").find((p) => p.key === "tdm");
   const search = [{ id: nativeGuid(tdm.id) }];
+  const quickPlay = playlists.forBuild("main_1963").filter((p) => p.enabled && p.playable && p.screen === 3).map((p) => ({ id: nativeGuid(p.id) }));
 
   const mkPlayer = (name, pings) => {
     const pid = randomUUID();
@@ -193,17 +192,17 @@ test("ExtensionHub authenticates workers, routes closest VPS, and supports regio
   const naLobby = [...matchmaking.lobbies.values()][0];
   assert.equal(naLobby.region, "NA-East");
 
-  // Player B (EU) searches immediately (before 20s spillover) -> gets own EU lobby instead of high-ping NA lobby.
+  // Player B (EU) searches the same playlist, even after a long wait -> gets own EU lobby instead of the high-ping NA lobby.
+  now += 25_000;
   const pB = mkPlayer("EU1", { local: 19, "na-east-1": 108 });
   matchmaking.join(pB.channel, pB.auth, search, pB.tok);
   assert.equal(matchmaking.lobbies.size, 2);
 
-  // Advance clock past spilloverMs (25s), remove EU lobby, and another EU player spills over into waiting NA lobby.
+  // Without the EU lobby, an EU player's Quick Play joins the waiting NA lobby at once.
   matchmaking.leave(pB.channel);
   assert.equal(matchmaking.lobbies.size, 1);
-  now += 25_000;
   const pC = mkPlayer("EU2", { local: 21, "na-east-1": 102 });
-  matchmaking.join(pC.channel, pC.auth, search, pC.tok);
+  matchmaking.join(pC.channel, pC.auth, quickPlay, pC.tok);
   assert.equal(matchmaking.lobbies.size, 1);
   assert.equal(naLobby.members.size, 2);
 
@@ -249,7 +248,7 @@ async function outage(t) {
   const clock = () => world.now;
   const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(), hosting: { dedicated: true, p2p: false } };
   const settings = { listenAddress: "127.0.0.1", publicAddress: LOCAL.address, authDirectory: dir, matchKey: key, gameServer: () => LOCAL,
-    extensions: { port: 0, secret: "super-secret-extension-key-1234", localRegion: "EU", localLabel: "EU (Main)", spilloverMs: 20_000,
+    extensions: { port: 0, secret: "super-secret-extension-key-1234", localRegion: "EU", localLabel: "EU (Main)",
       tlsCert: path.join(CERTS_DIR, "probe-server.pem"), tlsKey: path.join(CERTS_DIR, "probe-server-key.pem"), rules: {} } };
   const hub = new ExtensionHub({ settings, state, run: (line) => ({ ran: line }), clock, alive: async () => world.alive,
     post: (text) => world.posts.push(text), backend: async (line) => { world.granted.push(line); return {}; }, log: (event, fields) => world.events.push({ event, ...fields }) });
@@ -287,12 +286,12 @@ async function outage(t) {
     const admit = (link, purpose) => link.console("proxy", `admit ${token} ${issueTicket(key, purpose, BUILD, token, { profile, name })} ${BUILD}`);
     return { token, session, profile, gameSessionId, sent, admit };
   };
-  const match = (players) => {
+  const unranked = () => playlists.forBuild(BUILD).filter((playlist) => playlist.enabled && playlist.playable && playlist.screen === 3);
+  const join = (token, session, lists) => state.matchmaking.join({ push() {} }, session, lists.map((playlist) => ({ id: nativeGuid(playlist.id) })), token);
+  const match = (players, quickPlay = false) => {
     const tdm = playlists.forBuild(BUILD).find((playlist) => playlist.key === "tdm");
     for (const { session, token } of players) {
-      // Players of another region join a waiting lobby after the spillover time.
-      if (state.matchmaking.lobbies.size) world.now += 21_000;
-      state.matchmaking.join({ push() {} }, session, [{ id: nativeGuid(tdm.id) }], token);
+      join(token, session, quickPlay || state.matchmaking.lobbies.size ? unranked() : [tdm]);
     }
     const [lobby] = state.matchmaking.lobbies.values();
     state.matchmaking.startVoting(lobby.id);
@@ -304,7 +303,7 @@ async function outage(t) {
   };
   /// Passes time in the hub's steps, letting its probes answer.
   const pass = async (seconds) => { for (let i = 0; i < seconds; i++) { world.now += 1000; hub.tick(); await new Promise((resolve) => setImmediate(resolve)); } };
-  return { world, state, settings, hub, worker, player, match, settle, pass, menu, lost: () => world.events.filter(({ event }) => event === "extension-lost") };
+  return { world, state, settings, hub, playlists, unranked, join, worker, player, match, settle, pass, menu, lost: () => world.events.filter(({ event }) => event === "extension-lost") };
 }
 
 test("players of a dead extension server keep their XP and return to a menu elsewhere", async (t) => {
@@ -444,7 +443,7 @@ test("a match on this machine stays here when its first player's menu runs on an
   await worker();
   const first = player("First", { local: 60, "na-east-1": 50 }), second = player("Second", { local: 20, "na-east-1": 150 });
   assert.equal(first.session.menuWorker, "na-east-1");
-  const running = match([first, second]);
+  const running = match([first, second], true);
   assert.equal(running.extensionId, "local");
   for (const { gameSessionId } of [first, second]) assert.equal(state.matches.get(gameSessionId).endpoint.address, LOCAL.address);
 });
@@ -536,4 +535,53 @@ test("XD_EXTENSIONS_MAX_PLAYERS routes new players and lobbies elsewhere once a 
   assert.equal(hub.snapshot().workers[0].maxPlayers, 100);
   assert.equal(hub.endpointForPlayer(naSession, LOCAL).worker, "na-east-1");
   assert.equal(hub.chooseForLobby(twoNa, BUILD, LOCAL).id, "na-east-1");
+});
+
+test("a playlist chosen in the Play menu stays in its region; Quick Play searches every region, its own first", async (t) => {
+  const { state, playlists, unranked, join, worker, player } = await outage(t);
+  await worker();
+  const { matchmaking, allocations, matches } = state;
+  const tdm = [playlists.forBuild(BUILD).find((playlist) => playlist.key === "tdm")];
+  const eu = { local: 20, "na-east-1": 110 };
+  const search = ({ token, session }, lists) => join(token, session, lists);
+  const lobbyOf = ({ gameSessionId }) => matchmaking.lobbies.get(matchmaking.members.get(gameSessionId)?.lobby);
+  const start = (lobby) => {
+    matchmaking.startVoting(lobby.id);
+    matchmaking.finishVoting(lobby.id, 0);
+    return allocations.start(lobby.id, true);
+  };
+
+  // A match running in US East takes no EU player who chose its playlist, but takes EU's Quick Play.
+  const us = player("Us");
+  search(us, tdm);
+  const running = start(lobbyOf(us));
+  assert.equal(running.region, "NA-East");
+  const chooser = player("Chooser", eu), quick = player("Quick", eu);
+  search(chooser, tdm);
+  assert.equal(lobbyOf(chooser).region, "EU");
+  // The lobby of the player's own region comes before the running match of another.
+  search(quick, unranked());
+  assert.equal(matches.has(quick.gameSessionId), false);
+  assert.ok(lobbyOf(quick));
+  matchmaking.cancel(lobbyOf(chooser).id);
+  if (lobbyOf(quick)) matchmaking.cancel(lobbyOf(quick).id);
+  search(quick, unranked());
+  assert.equal(matches.get(quick.gameSessionId).match.id, running.id);
+  matches.clear();
+  allocations.running.clear();
+
+  // A lobby of Quick Play searches moves to the region of the first player who stays in one, whatever the others' pings.
+  const first = player("First", eu), second = player("Second", eu), third = player("Third");
+  search(first, unranked());
+  search(second, unranked());
+  const lobby = lobbyOf(first);
+  assert.equal(lobbyOf(second), lobby);
+  const allowed = playlists.forBuild(BUILD).filter((playlist) => playlist.id === lobby.playlist.id);
+  search(third, allowed);
+  assert.equal(lobbyOf(third), lobby);
+  assert.equal(lobby.region, "NA-East");
+  const late = player("Late", eu);
+  search(late, allowed);
+  assert.notEqual(lobbyOf(late), lobby, "the lobby has settled in US East");
+  assert.equal(start(lobby).extensionId, "na-east-1");
 });
