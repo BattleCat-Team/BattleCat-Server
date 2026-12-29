@@ -67,8 +67,8 @@ impl Recordings {
         if let Some(recording) = recording { watch(ui, recording, None); }
     }
 
-    /// Opens a flagged match around its recorded position. Older flags fall back to the full replay.
-    pub fn watch_flagged(&self, ui: &mut egui::Ui, match_id: &str, profile: &str, at: Option<u64>) {
+    /// Opens the matching replay while following the flagged player.
+    pub fn watch_flagged(&self, ui: &mut egui::Ui, match_id: &str, profile: &str) {
         let Some(recording) = self.found.iter().flatten().flatten().find(|recording| recording.id == match_id) else {
             ui.add_enabled(false, egui::Button::new("Watch flagged moment"))
                 .on_hover_text("The matching recording is not available on this server.");
@@ -79,8 +79,8 @@ impl Recordings {
                 .on_hover_text("Set XD_REPLAY_VIEWER to enable replay playback.");
             return;
         };
-        if ui.button("Watch flagged moment").on_hover_text("Open 15 seconds before and after the flagged moment.").clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(address_at(&viewer, &recording.name, profile, at)));
+        if ui.button("Watch flagged match").on_hover_text("Open the replay while following the flagged player.").clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(address(&viewer, &recording.name, Some(profile))));
         }
     }
 
@@ -152,13 +152,6 @@ fn address(viewer: &str, name: &str, profile: Option<&str>) -> String {
     format!("{}/#{name}{player}", viewer.trim_end_matches('/'))
 }
 
-fn address_at(viewer: &str, name: &str, profile: &str, at: Option<u64>) -> String {
-    let Some(at) = at else { return address(viewer, name, Some(profile)); };
-    let start = at.saturating_sub(15);
-    let end = at.saturating_add(15);
-    format!("{}#{}/{}?start={start}&end={end}", viewer.trim_end_matches('/'), name, profile)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +172,5 @@ mod tests {
     fn addresses_name_the_recording_and_the_player_to_follow() {
         assert_eq!(address("http://127.0.0.1:8790", "a_b", None), "http://127.0.0.1:8790/#a_b");
         assert_eq!(address("http://127.0.0.1:8790/", "a_b", Some("p-1")), "http://127.0.0.1:8790/#a_b/p-1");
-        assert_eq!(address_at("http://127.0.0.1:8790/", "a_b", "p-1", Some(20)), "http://127.0.0.1:8790/#a_b/p-1?start=5&end=35");
     }
 }
