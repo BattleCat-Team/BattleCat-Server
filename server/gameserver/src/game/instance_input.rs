@@ -30,8 +30,9 @@ impl Instance {
         };
         if let Input::Admin { command, .. } = &input {
             use admin::Command::*;
-            let of_match = self.match_flow.is_some()
-                && matches!(command, TimeLeft(_) | FastMatch | Score(..) | BotAmmo(_) | Bots(_) | BotControl { .. });
+            // Practice has bots too.
+            let of_match = matches!(command, BotAmmo(_) | Bots(_) | BotControl { .. })
+                || self.match_flow.is_some() && matches!(command, TimeLeft(_) | FastMatch | Score(..));
             if of_match || matches!(command, Team(_) | TeamSync) {
                 let Input::Admin { command, answer, .. } = input else { unreachable!() };
                 let _ = answer.send(if of_match { self.match_command(command) } else { self.team_command(index, command) });

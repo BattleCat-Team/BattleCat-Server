@@ -1856,16 +1856,17 @@ impl Instance {
             })
     }
 
-    /// Host changes to the whole match: time left and team scores.
+    /// Host changes to the whole match, time left and team scores, and to the world's bots.
     fn match_command(&mut self, command: admin::Command) -> anyhow::Result<Value> {
-        let flow = self.match_flow.as_mut().expect("a match world");
+        let flow = self.match_flow.as_mut().context("only a match has that");
         match command {
             admin::Command::FastMatch => {
+                let flow = flow?;
                 flow.fast_start();
                 Ok(json!({"instance": self.id, "fast": true}))
             }
             admin::Command::TimeLeft(left) => {
-                let snapshot = flow.set_time_left(crate::game::time::now(), left)?;
+                let snapshot = flow?.set_time_left(crate::game::time::now(), left)?;
                 for seat in &mut self.members {
                     if !seat.member.ready { continue; }
                     let frames = seat.member.match_state(&snapshot);
@@ -1874,7 +1875,7 @@ impl Instance {
                 Ok(json!({"instance": self.id, "timeLeft": left.as_secs()}))
             }
             admin::Command::Score(alpha, bravo) => {
-                flow.set_scores([alpha, bravo]);
+                flow?.set_scores([alpha, bravo]);
                 self.send_scores([alpha, bravo]);
                 Ok(json!({"instance": self.id, "alpha": alpha, "bravo": bravo}))
             }
@@ -7771,6 +7772,27 @@ mod tests {
             assert!(distance(player(&instance, index + 1).0, at) < 0.1, "bots stand still");
         }
         assert!(player(&instance, 0).1, "bots do not shoot");
+        let admin = |instance: &mut Instance, verb: &str, args: &[&str]| {
+            let (answer, mut result) = tokio::sync::oneshot::channel();
+            let command = admin::Command::parse(verb, args).unwrap().unwrap();
+            instance.handle(Input::Admin { conn: 1, command, answer });
+            result.try_recv().unwrap()
+        };
+        assert_eq!(admin(&mut instance, "botctl", &["list"]).unwrap()["bots"].as_array().unwrap().len(), 6);
+        assert!(admin(&mut instance, "score", &["1", "2"]).is_err(), "Practice has no score");
+        // Told to hold, the enemies shoot whom they see from where they stand.
+        let clip = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.inventory.held_weapon().unwrap().ammo.clip;
+        let full = clip(&instance, 4);
+        admin(&mut instance, "botctl", &["bravo", "mode", "hold"]).unwrap();
+        admin(&mut instance, "botctl", &["all", "godmode", "on"]).unwrap();
+        stand(&mut instance, [-757.6, 25.5, 250.]);
+        let mut shot = false;
+        for _ in 0..150 { step(&mut instance, 1); shot |= clip(&instance, 4) < full; }
+        assert!(shot, "a holding bot shoots");
+        assert!(distance(player(&instance, 4).0, places[3].0) < 0.1);
+        admin(&mut instance, "botctl", &["all", "godmode", "off"]).unwrap();
+        admin(&mut instance, "botctl", &["bravo", "mode", "passive"]).unwrap();
+        instance.members[0].member.gameplay.as_mut().unwrap().player.health = 100.;
         let weapon = crate::content::get().loadouts[0].primary.item_type;
         let (at, _, incarnation) = places[5];
         instance.damage_player(0, 6, weapon, PlayerHit { origin: HALL, impact: at, part: TargetPart::Body, amount: 1000., rewind: 0,

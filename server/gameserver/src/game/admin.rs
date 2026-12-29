@@ -312,7 +312,8 @@ impl Member {
         }
         let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
-            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) | Command::Bots(_) | Command::BotControl { .. } => unreachable!("the instance handles world commands"),
+            Command::Score(..) => bail!("score requires a match world"),
+            Command::Team(_) | Command::TeamSync | Command::BotAmmo(_) | Command::Bots(_) | Command::BotControl { .. } => unreachable!("the instance handles world commands"),
             Command::FastMatch => bail!("fastmatch requires a match world"),
             Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
             Command::InfiniteAmmo(enabled) => practice.player.set_infinite_ammo(build, *enabled, ids),
