@@ -6318,13 +6318,24 @@ mod tests {
         instance.share();
         for queue in &mut queues { opcodes(queue); }
 
-        let opcode = crate::build::season3().events.talent_rule.unwrap();
+        let build = crate::build::season3();
+        let opcode = build.events.talent_rule.unwrap();
+        // The statuses, and what they add to the maximum health, as one client gets them.
+        let seen = |queue: &mut Receiver<Outgoing>| {
+            let mut reader = crate::wire::FrameReader::default();
+            while let Ok((_, frames)) = queue.try_recv() { reader.push(&frames); }
+            let messages: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| crate::wire::Message::parse(&frame).unwrap()).collect();
+            let bonuses: Vec<f32> = messages.iter().filter(|message| message.opcode == build.events.health_snapshot)
+                .map(|message| f32::from_le_bytes(*message.body.last_chunk().unwrap())).collect();
+            (messages.iter().filter(|message| message.opcode == opcode).count(), bonuses)
+        };
         instance.area_heal();
         let patient = &mut instance.members[1].member;
         let gameplay = patient.gameplay.as_mut().unwrap();
         assert_eq!(gameplay.player.shown_health(), 200);
-        assert_eq!(opcodes(&mut queues[2]).into_iter().filter(|&op| op == opcode).count(), 2,
-            "the enemy sees the status on both boosted players");
+        assert!(patient.ongoing().iter().any(|shown| matches!(shown, remote_player::Shown::HealthBonus { bonus, health: 200 } if bonus.amount == 100)),
+            "who joins now sees the raised maximum too");
+        assert_eq!(seen(&mut queues[2]), (2, vec![100., 100.]), "the enemy sees the status on both boosted players");
         assert!(instance.members[2].member.gameplay.as_ref().unwrap().area_healing.is_empty());
 
         let patient = instance.members[1].member.gameplay.as_mut().unwrap();
@@ -6332,8 +6343,7 @@ mod tests {
         patient.area_healing[0].until = 0;
         instance.area_heal();
         assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().player.shown_health(), 100);
-        assert_eq!(opcodes(&mut queues[2]).into_iter().filter(|&op| op == opcode).count(), 1,
-            "only the departing player's status ends on the enemy client");
+        assert_eq!(seen(&mut queues[2]), (1, vec![0.]), "only the departing player's status ends on the enemy client");
     }
 
     #[tokio::test]

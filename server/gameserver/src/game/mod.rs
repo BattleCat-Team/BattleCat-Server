@@ -817,6 +817,8 @@ impl Member {
         let mut shown = std::mem::take(&mut self.shown);
         if let Some(practice) = &mut self.gameplay {
             shown.extend(practice.player.abilities.take_shown());
+            let health = practice.player.shown_health();
+            shown.extend(practice.player.take_unseen_bonuses().into_iter().map(|bonus| Shown::HealthBonus { bonus, health }));
         }
         shown
     }
@@ -829,6 +831,8 @@ impl Member {
             if let Some(status) = practice.burning.and_then(|burn| burn.status).filter(|status| now < status.until) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until - now, ..status }));
             }
+            let health = practice.player.shown_health();
+            shown.extend(practice.player.bonuses.iter().map(|&bonus| Shown::HealthBonus { bonus, health }));
             for status in practice.hot_shot.into_iter().chain(practice.power_ups.iter().map(|&(_, status)| status)) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until.saturating_sub(now), ..status }));
             }

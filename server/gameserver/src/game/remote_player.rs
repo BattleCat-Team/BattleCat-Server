@@ -84,6 +84,8 @@ pub enum Shown {
     StatusGraph { rule: Id },
     StatusRefreshed { rule: Id, remaining_ms: u64 },
     StatusEnded { rule: Id },
+    /// A status changed the maximum health, which a client otherwise caps the shown health at.
+    HealthBonus { bonus: content::HealthBonus, health: i32 },
     /// An accepted ultimate graph and its child graph.
     SkillStarted { request: StartRequest, skill: EquippedSkill },
     /// The ultimate's object, such as the Aegis dome, joined persistent state.
@@ -396,6 +398,11 @@ impl Remote {
             Shown::StatusRefreshed { rule, remaining_ms } => self.statuses.get(rule).map_or_else(Vec::new, |view|
                 events::talent_rule(build, self.entity, view.rule, view.kind.status_action,
                     events::TalentRuleState::Refresh { remaining_ms: *remaining_ms }, ids)),
+            Shown::HealthBonus { bonus, health } => {
+                let mut frames = events::announce(build, ids, &[bonus.attribute]);
+                frames.extend(events::health_bonus_snapshot(build, self.entity, clock, *health, bonus.attribute, bonus.amount as f32, ids));
+                frames
+            }
             Shown::StatusEnded { rule } => self.statuses.remove(rule)
                 .map_or_else(Vec::new, |view| view.end(build, self.entity, ids)),
             Shown::SkillStarted { request, skill } => {
