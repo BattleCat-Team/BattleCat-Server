@@ -20,8 +20,13 @@ impl Instance {
                         && seat.member.gameplay.as_ref().is_some_and(|g| g.player.alive())
                 });
                 if !prey_alive {
-                    if let Some(d) = self.members[owner].member.gameplay.as_mut().and_then(|g| g.player.abilities.deployment.as_mut()) {
-                        d.clear_prey();
+                    let member = &mut self.members[owner].member;
+                    let frames = member.gameplay.as_mut().map_or_else(Vec::new, |g| {
+                        g.player.abilities.clear_legion_prey(member.build, &member.ids)
+                    });
+                    if !frames.is_empty() {
+                        self.members[owner].send(("legion-clear-prey", frames), &self.log);
+                        self.show(owner);
                     }
                 }
             }

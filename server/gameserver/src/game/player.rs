@@ -524,6 +524,7 @@ impl Player {
         frames.extend(ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(build, ids));
         // The respawn refilled it.
         frames.extend(self.abilities.withhold_ability(build, &self.inventory, ids));
+        frames.extend(self.abilities.sync_ability_on_respawn(build, &mut self.inventory, ids, server_clock));
         self.position_correction = Some(spawn);
         self.position = spawn;
         self.trail.clear();
@@ -651,6 +652,7 @@ impl Player {
         if faction_changed {
             frames.extend(self.faction_announcer(build, faction, ids));
             frames.extend(self.talents.apply(build, data, &mut self.inventory, ids));
+            self.abilities.set_fabricator(data.talents.iter().any(|talent| talent.id == super::talents::FABRICATOR));
             // As at a spawn, the player starts the new faction at its full health.
             self.health = max_health(build, Some(faction)) as f32;
             frames.extend(self.health_snapshot(build, ids, server_clock));

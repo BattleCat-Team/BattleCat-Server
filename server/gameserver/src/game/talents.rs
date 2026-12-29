@@ -15,6 +15,9 @@ pub const HARD_HEADED: Id = Id { low: 0x93D3_0865_621F_80F4, high: 0x0002_FD4E_3
 pub const HARD_HEADED_SCRIPT: Id = Id { low: 0x93D3_0865_621F_8124, high: 0x0002_FD51_9382_36B0 };
 /// Proximity Heal (factionAttribute_AOEpassiveHeal).
 pub const PROXIMITY_HEAL: Id = Id { low: 0x2716_47AA_607E_2581, high: 0x0003_2876_0F6B_D705 };
+/// Fabricator (factionattribute_disruptMirror): DedSec's passive prints a new gadget every 15 s (`DurationPrinter`).
+pub const FABRICATOR: Id = Id { low: 0x5C42_1F5C_60DC_6484, high: 0x0006_6D70_BC61_3AA0 };
+pub const FABRICATOR_REFILL_MS: u64 = 15_000;
 
 /// Proximity Heal in both builds: talentrule_ProximityHeal_AOE applies the ProximityHeal status to
 /// friendly players, the healer included, in a cylinder of `ProximityHeal_Radius_Final`; its talent
