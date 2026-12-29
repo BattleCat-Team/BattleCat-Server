@@ -156,7 +156,7 @@ fn address_at(viewer: &str, name: &str, profile: &str, at: Option<u64>) -> Strin
     let Some(at) = at else { return address(viewer, name, Some(profile)); };
     let start = at.saturating_sub(15);
     let end = at.saturating_add(15);
-    format!("{}#{}/{}?start={start}&end={end}&view=eyes", viewer.trim_end_matches('/'), name, profile)
+    format!("{}/#{}/{}?start={start}&end={end}&view=eyes", viewer.trim_end_matches('/'), name, profile)
 }
 
 #[cfg(test)]
