@@ -96,9 +96,9 @@ fn spiderbot_sweep(member: &Member) -> Option<Sweep> {
     let bot = deployment.spiderbot()?;
     let (controller, team) = deployment.taken_by().unwrap_or((member.conn(), member.team));
     let key = (member.conn(), deployment.instance);
+    let now = member.server_clock();
     // The v1 Spiderbot shocks the soldier it jumped at once it has landed, while it rides them.
     if let Some(hunter) = deployment.hunter() {
-        let now = member.server_clock();
         let victim = deployment.shocking(now).filter(|_| deployment.linked() && deployment.alive() && !deployment.expired(now))?;
         let lockout = instant(hunter.shock_action, hunter.shock_script, f32::INFINITY, hunter.shock_ms);
         let ticks = (hunter.shock_ms / hunter.shock_tick_ms).max(1) as f32;
@@ -107,13 +107,16 @@ fn spiderbot_sweep(member: &Member) -> Option<Sweep> {
         return Some(Sweep { controller, disrupts: false, shock: Some((victim, shock)), device_damage: 0.,
             ..Sweep::new(key, team, deployment.position(), lockout, deployment.weapon()) });
     }
+    if !deployment.linked() || !deployment.alive() || deployment.expired(now) || deployment.disrupted(now) { return None; }
     let lockout = instant(bot.disrupt_action, bot.disrupt_script, bot.pulse_radius, bot.disrupt_ms);
     Some(Sweep { controller, standing: true, emp: true, ..Sweep::new(key, team, deployment.position(), lockout, deployment.weapon()) })
 }
 
 /// Ends the player's disruption status, if there is one.
 fn end_disruption(member: &mut Member) -> Vec<u8> {
-    let Some(ended) = member.gameplay.as_mut().and_then(|gameplay| gameplay.disruption.take()) else { return Vec::new() };
+    let Some(gameplay) = member.gameplay.as_mut() else { return Vec::new() };
+    let Some(ended) = gameplay.disruption.take() else { return Vec::new() };
+    gameplay.player.abilities.show_status(remote_player::Shown::StatusEnded { rule: ended.instance });
     let mut frames = events::talent_rule(member.build, LOCAL_PLAYER, ended.instance, ended.lockout.status_action, TalentRuleState::End, &member.ids);
     if let Some(graph) = ended.graph { frames.extend(skills::stop(member.build, LOCAL_PLAYER, graph, &member.ids)); }
     frames
@@ -186,11 +189,21 @@ fn reach_player(member: &mut Member, sweep: &Sweep) -> Option<Vec<u8>> {
     let (instance, state) = if let Some(disruption) = gameplay.disruption.as_mut() {
         disruption.until = now + lockout.status_ms;
         disruption.shock = shock;
-        (disruption.instance, TalentRuleState::Refresh { remaining_ms: lockout.status_ms })
+        let instance = disruption.instance;
+        gameplay.player.abilities.show_status(remote_player::Shown::StatusRefreshed { rule: instance, remaining_ms: lockout.status_ms });
+        (instance, TalentRuleState::Refresh { remaining_ms: lockout.status_ms })
     } else {
         let instance = gameplay.player.inventory.instance();
         frames.extend(events::announce(build, &mut member.ids, &[lockout.status_action, instance]));
         gameplay.disruption = Some(Disruption { lockout, instance, graph: None, until: now + lockout.status_ms, shock });
+        // Replicate the disruption status and its VFX graph (e.g. Lockout's bodypart lights through walls,
+        // Spiderbot's EMP/shock visuals) to every observer.
+        let observed = skills::UserStatus {
+            kind: SelfStatus { status_action: lockout.status_action, status_script: Some(lockout.status_script),
+                blocks_fire: false, blocks_melee: false },
+            rule: instance, item: sweep.weapon, refill_ms: 0, graph: None, remaining_ms: lockout.status_ms, until: now + lockout.status_ms,
+        };
+        gameplay.player.abilities.show_status(remote_player::Shown::Status(observed));
         (instance, TalentRuleState::Activate { remaining_ms: lockout.status_ms })
     };
     frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, lockout.status_action, state, &member.ids));
@@ -397,10 +410,12 @@ impl Instance {
     fn disrupt_players(&mut self, sweeps: &[Sweep]) {
         let mut shocks = Vec::new();
         let mut applied = Vec::new();
-        for seat in &mut self.members {
+        let mut changed = Vec::new();
+        for (index, seat) in self.members.iter_mut().enumerate() {
             let member = &mut seat.member;
             let conn = member.conn();
             if member.gameplay.is_none() { continue; }
+            let had = member.gameplay.as_ref().expect("a playing member").disruption.map(|d| (d.instance, d.until));
             let (mut frames, shock) = advance_disruption(member, sweeps);
             shocks.extend(shock.map(|shock| (shock, conn)));
             member.gameplay.as_mut().expect("a playing member").swept_by.retain(|key| sweeps.iter().any(|sweep| sweep.key == *key));
@@ -410,8 +425,11 @@ impl Instance {
                 applied.push((sweep.controller, sweep.weapon, conn));
                 self.log.event("lockout-reached", json!({"instance": self.id, "source": sweep.key.0, "victim": conn}));
             }
+            let now_state = member.gameplay.as_ref().expect("a playing member").disruption.map(|d| (d.instance, d.until));
+            if had != now_state { changed.push(index); }
             if !frames.is_empty() { seat.send(("lockout", frames), &self.log); }
         }
+        for index in changed { self.show(index); }
         for (controller, weapon, victim) in applied {
             if let Some(index) = self.index_of(controller) {
                 let member = &mut self.members[index].member;

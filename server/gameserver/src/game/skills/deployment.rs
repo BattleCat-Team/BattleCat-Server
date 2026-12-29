@@ -223,7 +223,7 @@ impl Deployment {
     pub fn prey(&self) -> Option<usize> { self.prey.map(|(victim, _)| victim) }
 
     /// Clears a dead or missing target lock so Legion can acquire another enemy.
-    pub fn clear_prey(&mut self) { self.prey = None; }
+    pub fn clear_prey(&mut self) -> bool { self.prey.take().is_some() }
 
     /// The jumped-at player once the jump has landed.
     pub fn shocking(&self, now: u64) -> Option<usize> {
@@ -330,8 +330,19 @@ impl Deployment {
         Some((self.npc.area_heal?, self.expires_at - now, self.end.position))
     }
 
-    /// Native cooldown starts when the deployed skill ends, not while it is being thrown.
-    pub fn refill_at(&self, delay_ms: u64) -> u64 { self.expires_at.saturating_add(delay_ms) }
+    /// Whether this device's cooldown starts on summon instead of when the device ends.
+    pub fn starts_cooldown_on_deploy(&self) -> bool {
+        self.npc.spiderbot.is_some() && self.hunter.is_none()
+    }
+
+    /// Native cooldown starts when the deployed skill ends, except for v2 Spiderbot which starts on summon.
+    pub fn refill_at(&self, delay_ms: u64) -> u64 {
+        if self.starts_cooldown_on_deploy() {
+            self.deploy_at.saturating_add(delay_ms)
+        } else {
+            self.expires_at.saturating_add(delay_ms)
+        }
+    }
 
     /// The game mode's refill delay, or the native cooldown without one.
     pub fn refill_delay(&self, refill: Option<crate::game::abilities::Refill>) -> u64 {
@@ -810,8 +821,12 @@ impl Deployment {
     /// Legion has locked on: the original server's behavior tree set this, and every client's deploy graph
     /// then shows the detonation warning around the drone.
     pub fn legion_detected(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.legion_detected_state(build, true, ids)
+    }
+
+    pub fn legion_detected_state(&self, build: &Build, detected: bool, ids: &IdTable) -> Vec<u8> {
         self.npc.legion.map_or_else(Vec::new, |config| events::metadata_sync(build, self.entity,
-            &[(config.detected_metadata, events::MetaValue::Bool(true))], ids))
+            &[(config.detected_metadata, events::MetaValue::Bool(detected))], ids))
     }
 
     /// Whether a flying turret has ended its flight.
@@ -881,9 +896,9 @@ impl Deployment {
             frames.extend(super::stop(build, actor, self.instance, ids));
             frames.extend(events::remove_entity(build, proxy, ids));
         }
-        // The turret's and the hunting Spiderbot's deploy graphs wait for a death or lifetime they never see
+        // The turret's and Spiderbot's deploy graphs wait for a death or lifetime they never see
         // once the NPC is gone and keep the HUD active until they time out; the server's cooldown takes over.
-        if self.npc.turret.is_some() || self.hunter.is_some() || self.npc.flying_turret.is_some() || self.npc.legion.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
+        if self.npc.turret.is_some() || self.npc.spiderbot.is_some() || self.hunter.is_some() || self.npc.flying_turret.is_some() || self.npc.legion.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
         frames.extend(events::remove_entity(build, self.entity, ids));
         frames
     }

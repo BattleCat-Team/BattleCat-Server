@@ -340,7 +340,14 @@ impl Remote {
             Shown::DeploymentMoved(deployment, plan) => self.updated(deployment).map_or_else(Vec::new, |view|
                 super::npc::MotionPlan { entity: view.entity, ..plan.clone() }.encode(build, ids, super::npc::MotionPlan::MIN_ELAPSED_MS)),
             Shown::DeploymentHovers(deployment) => self.updated(deployment).map_or_else(Vec::new, |view| view.turret_metadata(build, ids)),
-            Shown::LegionDetected(deployment) => self.updated(deployment).map_or_else(Vec::new, |view| view.legion_detected(build, ids)),
+            Shown::LegionDetected(deployment) => {
+                self.update_pending(deployment);
+                if self.deployments.get(&deployment.instance).is_some_and(Deployment::linked) {
+                    self.updated(deployment).map_or_else(Vec::new, |view| view.legion_detected_state(build, deployment.prey().is_some(), ids))
+                } else {
+                    Vec::new()
+                }
+            }
             Shown::LegionDetonated(deployment, script) => self.deployments.get(&deployment.instance).map_or_else(Vec::new, |view| {
                 let instance = self.inventory.instance();
                 let mut frames = events::announce(build, ids, &[*script, instance]);
@@ -438,10 +445,12 @@ impl Remote {
         })
     }
 
-    /// This client's copy of the owner's device, brought up to its state.
+    /// This client's copy of the owner's device, brought up to its state without promoting an unlinked view.
     fn updated(&mut self, deployment: &Deployment) -> Option<Deployment> {
         let view = self.deployments.get_mut(&deployment.instance)?;
-        *view = deployment.with_ids(view.instance, view.entity);
+        let was_linked = view.linked();
+        let next = deployment.with_ids(view.instance, view.entity);
+        *view = if was_linked { next } else { next.created().unwrap_or(next) };
         Some(*view)
     }
 

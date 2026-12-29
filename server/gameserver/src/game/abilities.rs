@@ -26,16 +26,14 @@ const C4_TRIGGER_DELAY_MS: u64 = 100;
 const VELOCITY_WINDOW_MS: u64 = 500;
 /// The newest controller velocity's weight in the smoothed estimate.
 const VELOCITY_SMOOTHING: f32 = 0.2;
-/// The bot aims this far ahead of its controller's walk, s.
-const LEAD_S: f32 = 1.2;
 /// The bot runs at least fast enough to cover a new leg in this time, s.
 const LEG_S: f32 = 1.2;
 /// It starts running once its controller is this much farther than `stop_distance`, m.
 const START_MARGIN: f32 = 1.;
 /// It plans again after `REPLAN_MS` when its goal moved more than `REPLAN_SHIFT`, and after `REPLAN_LIMIT_MS` at the latest.
-const REPLAN_MS: u64 = 800;
-const REPLAN_SHIFT: f32 = 2.5;
-const REPLAN_LIMIT_MS: u64 = 3000;
+const REPLAN_MS: u64 = 400;
+const REPLAN_SHIFT: f32 = 1.5;
+const REPLAN_LIMIT_MS: u64 = 1500;
 /// A goal closer than this is not worth a plan, m.
 const MIN_LEG: f32 = 0.3;
 /// The bot runs this much faster than its controller to keep up, and never slower than `MIN_RUN_SPEED` m/s.
@@ -202,6 +200,8 @@ pub struct Abilities {
     hijack_ready_at: u64,
     /// The round's rules disable abilities.
     withheld: bool,
+    /// DedSec's Fabricator passive prints a new gadget on a timer when empty.
+    fabricator: bool,
     pub(super) flash_shield: Option<skills::FlashShield>,
     flash_shield_position: [f32; 3],
     flash_shield_flashes: Vec<skills::flash_shield::FlashPulse>,
@@ -227,6 +227,11 @@ impl Abilities {
         events::wait_for_source_int(build, LOCAL_PLAYER, instance, node, value, ids)
     }
 
+    pub fn set_fabricator(&mut self, enabled: bool) {
+        self.fabricator = enabled;
+        if !enabled && self.refill.is_none() { self.gadget_refill_at = None; }
+    }
+
     pub fn set_refill(&mut self, refill: Option<Refill>) {
         self.refill = refill;
         if refill.is_some() { (self.deployment_refill, self.ultra_refill, self.gadget_refill_at) = (None, None, None); }
@@ -236,7 +241,7 @@ impl Abilities {
         Self { refill, ultimate_charge: 0, charge_rules: None, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, pending_shock_punch: None, status: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, withheld: false,
+            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, withheld: false, fabricator: false,
             flash_shield: None, flash_shield_position: [0.; 3], flash_shield_flashes: Vec::new(),
             shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new() }
     }
@@ -567,7 +572,10 @@ impl Abilities {
         let deployment = self.deployment.as_mut().expect("validated deployment hit");
         let destroyed = deployment.damage(damage, now);
         let delay = deployment.refill_delay(self.refill);
-        if let Some((_, at)) = self.deployment_refill.as_mut().filter(|_| !deployment.cooldown_started()) { *at = deployment.refill_at(delay); }
+        if let Some((_, at)) = self.deployment_refill.as_mut()
+            .filter(|_| !deployment.cooldown_started() && !deployment.starts_cooldown_on_deploy()) {
+            *at = deployment.refill_at(delay);
+        }
         if deployment.linked() { self.shown.push(Shown::DeploymentHealth(*deployment)); }
         destroyed
     }
@@ -607,27 +615,49 @@ impl Abilities {
         let pos = deployment.position();
         let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
         let distance = flat(pos, target);
-        let stop = distance <= bot.stop_distance && !route.path.is_empty();
+        let same_floor = (pos[1] - target[1]).abs() <= 1.5;
+        let stop = same_floor && distance <= bot.stop_distance && !route.path.is_empty();
         if stop || arrived { route.path.clear(); }
         let plan = if stop {
             route.plan_id += 1;
             Some(MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.yaw()))
-        } else if route.path.is_empty() && distance <= bot.stop_distance + START_MARGIN {
+        } else if route.path.is_empty() && same_floor && distance <= bot.stop_distance + START_MARGIN {
             None
         } else {
-            let ahead = [target[0] + route.velocity[0] * LEAD_S, target[1], target[2] + route.velocity[1] * LEAD_S];
-            let gap = flat(pos, ahead).max(1e-3);
-            let goal = [ahead[0] + (pos[0] - ahead[0]) / gap * bot.follow_distance, target[1], ahead[2] + (pos[2] - ahead[2]) / gap * bot.follow_distance];
+            // Route directly to the controller's actual walkable feet position (no wall-piercing velocity lead),
+            // then trim the final segment so the bot stops `follow_distance` away.
+            let goal = target;
             let since = now.saturating_sub(route.planned_at);
             let stale = (route.path.is_empty() && (route.plan_id == 0 || since >= REPLAN_MS))
                 || since >= REPLAN_LIMIT_MS || (since >= REPLAN_MS && flat(goal, route.goal) > REPLAN_SHIFT);
-            if stale && flat(pos, goal) > MIN_LEG {
-                route.path = navigation.map_or_else(|| pathing::route(collision, pos, goal), |mesh| mesh.route(pos, goal));
+            if stale && (!same_floor || distance > MIN_LEG) {
+                let mut path = navigation.map_or_else(|| pathing::route(collision, pos, goal), |mesh| mesh.route(pos, goal));
+                if path.is_empty() && navigation.is_some() {
+                    // Fall back to direct collision-aware pathing if the bot or controller is off-navmesh or across a ledge.
+                    path = pathing::route(collision, pos, goal);
+                }
+                // Trim the tail of the path so the bot stops `follow_distance` short of the controller.
+                if let Some(&last) = path.last() {
+                    let prev = if path.len() >= 2 { path[path.len() - 2] } else { pos };
+                    let seg = flat(prev, last);
+                    if seg > bot.follow_distance {
+                        let keep = (seg - bot.follow_distance) / seg;
+                        let trimmed = [
+                            prev[0] + (last[0] - prev[0]) * keep,
+                            prev[1] + (last[1] - prev[1]) * keep,
+                            prev[2] + (last[2] - prev[2]) * keep,
+                        ];
+                        *path.last_mut().unwrap() = trimmed;
+                    } else if path.len() >= 2 && flat(prev, goal) <= bot.stop_distance {
+                        path.pop();
+                    }
+                }
+                route.path = path;
                 route.goal = goal;
                 route.planned_at = now;
                 route.plan_id += 1;
                 let pace = route.velocity[0].hypot(route.velocity[1]) * PACE_MARGIN;
-                route.speed = pace.max(flat(pos, goal) / LEG_S).clamp(bot.speed.min(MIN_RUN_SPEED), bot.speed);
+                route.speed = pace.max(distance / LEG_S).clamp(bot.speed.min(MIN_RUN_SPEED), bot.speed);
                 Some(if route.path.is_empty() {
                     MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.yaw())
                 } else {
@@ -1193,6 +1223,13 @@ impl Abilities {
         frames
     }
 
+    pub fn clear_legion_prey(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(deployment) = self.deployment.as_mut() else { return Vec::new(); };
+        if !deployment.clear_prey() { return Vec::new(); }
+        self.shown.push(Shown::LegionDetected(*deployment));
+        deployment.legion_detected_state(build, false, ids)
+    }
+
     pub fn fly_legion(&mut self, build: &Build, target: usize, goal: [f32; 3], now: u64, collision: Option<&crate::game::collision::Collision>, ids: &IdTable) -> Vec<u8> {
         let Some(deployment) = self.deployment.as_mut() else { return Vec::new(); };
         let hunting = deployment.prey().is_some();
@@ -1405,6 +1442,33 @@ impl Abilities {
             frames.extend(events::ability_usage(build, LOCAL_PLAYER, false, ids));
         } else {
             frames.extend(self.withhold_ability(build, inventory, ids));
+        }
+        frames
+    }
+
+    /// Re-syncs the ability's cooldown/ammo state after a respawn so a device destroyed while the owner was dead
+    /// never leaves the ability permanently disabled on the client.
+    pub fn sync_ability_on_respawn(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        let Some((item, _)) = inventory.ability() else { return Vec::new() };
+        if self.withheld { return Vec::new(); }
+        let Some((refill_item, at)) = self.deployment_refill.filter(|&(refill_item, at)| refill_item == item && at != u64::MAX) else {
+            return Vec::new();
+        };
+        let mut frames = Vec::new();
+        if at > now {
+            frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(refill_item, Ammo { clip: 0, reserve: 0 })], ids));
+            if self.deployment.is_none()
+                && let Some((_, mechanic)) = granted_item(build, inventory)
+                && let Some(script) = mechanic.equip_script()
+            {
+                frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script,
+                    (at - now) as f32 / 1000., ids).unwrap_or_default());
+            }
+        } else {
+            inventory.refill_ability_weapon();
+            let ammo = inventory.weapon(refill_item).map_or(Ammo { clip: 1, reserve: 0 }, |(ammo, _)| ammo);
+            frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(refill_item, ammo)], ids));
+            self.deployment_refill = None;
         }
         frames
     }
@@ -1865,7 +1929,8 @@ impl Abilities {
                 } else { request.clone() };
                 let deployment = Deployment::accepted(&authoritative, npc, weapon, input_clock, server_clock, instance, entity)
                     .with_hunter(build.spiderbot_hunter);
-                self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
+                let delay = deployment.refill_delay(self.refill);
+                self.deployment_refill = Some((request.item, deployment.refill_at(delay)));
                 self.pending_view = None;
                 if let Some(previous) = self.deployment.replace(deployment) {
                     frames.extend(previous.remove(build, LOCAL_PLAYER, ids));
@@ -1873,6 +1938,11 @@ impl Abilities {
                 }
                 self.bot_route = BotRoute::default();
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
+                if deployment.starts_cooldown_on_deploy()
+                    && let Some(script) = deployment.cooldown_script()
+                {
+                    frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, delay as f32 / 1000., ids).unwrap_or_default());
+                }
             } else if let Some((weapon, Mechanic::ShockWire(wire))) = ability {
                 if request.fuse_ms != -1 || request.variant != 0 { continue; }
                 self.thrown = Some(request.echo.sequence);
@@ -1927,7 +1997,8 @@ impl Abilities {
                 }
                 self.grenades.push(ActiveGrenade { grenade: Grenade::accepted(request, grenade, weapon, input_clock, server_clock),
                     request: request.clone(), clock, impact: None, impact_reported: false, object: None, next_pulse: 0, next_fire: 0, next_poll: 0, cloud_until: None });
-                self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms);
+                self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms)
+                    .or_else(|| self.fabricator.then_some(server_clock + crate::game::talents::FABRICATOR_REFILL_MS));
             } else {
                 continue;
             }
@@ -2374,29 +2445,40 @@ mod tests {
                 LOCAL_PLAYER, None).unwrap().throws.remove(0);
             request.item = item;
             let mut abilities = Abilities::new(refill);
-            abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
+            let thrown = abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
             assert!(abilities.deployment.is_some());
+            // Cooldown starts as soon as the Spiderbot is summoned.
+            assert!(opcodes(&thrown).contains(&build.events.agent_actions));
+            let delay = refill.map_or(npc.cooldown_ms, |refill| refill.ability_ms);
+            let ready_at = abilities.deployment_refill.unwrap().1;
+            let deploy_at = ready_at - delay;
+            if refill.is_some() {
+                // In practice range, the short ability refill finishes while the bot is still alive.
+                let ammo = inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 1, reserve: 0 })], &ids);
+                let ready = abilities.tick(build, &mut inventory, &mut ids, ready_at, ready_at);
+                assert!(ready.windows(ammo.len()).any(|window| window == ammo));
+                assert!(abilities.deployment_refill.is_none());
+                continue;
+            }
             abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
             abilities.tick(build, &mut inventory, &mut ids, 10_001, 10_001);
-            let delay = refill.map_or(npc.cooldown_ms, |refill| refill.ability_ms);
             let end = if destroyed {
                 abilities.damage_deployment(100., 12_000);
+                // Destroying the bot early must not reset the 40 s cooldown that started on summon.
+                assert_eq!(abilities.deployment_refill.unwrap().1, ready_at);
                 12_000
-            } else { abilities.deployment_refill.unwrap().1 - delay };
-            assert!(!opcodes(&abilities.tick(build, &mut inventory, &mut ids, end - 1, end - 1)).contains(&build.events.agent_actions));
+            } else { deploy_at + npc.lifetime_ms.unwrap() };
             let next_sequence = inventory.sequence() + 1;
-            // A delayed tick must show the remaining cooldown, not restart the full delay.
             let now = end + 100;
             let ended = abilities.tick(build, &mut inventory, &mut ids, now, now);
             let expected = SkillCooldownAction::start(build, LOCAL_PLAYER, next_sequence, npc.equip_script,
-                (delay - 100) as f32 / 1000., &ids).unwrap();
+                (ready_at - now) as f32 / 1000., &ids).unwrap();
             assert!(ended.windows(expected.len()).any(|window| window == expected));
             assert!(abilities.deployment.is_none());
-            assert!(!opcodes(&abilities.tick(build, &mut inventory, &mut ids, now + 1, now + 1)).contains(&build.events.agent_actions), "start once");
             let ammo = inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 1, reserve: 0 })], &ids);
-            let waiting = abilities.tick(build, &mut inventory, &mut ids, end + delay - 1, end + delay - 1);
+            let waiting = abilities.tick(build, &mut inventory, &mut ids, ready_at - 1, ready_at - 1);
             assert!(!waiting.windows(ammo.len()).any(|window| window == ammo));
-            let ready = abilities.tick(build, &mut inventory, &mut ids, end + delay, end + delay);
+            let ready = abilities.tick(build, &mut inventory, &mut ids, ready_at, ready_at);
             assert!(ready.windows(ammo.len()).any(|window| window == ammo));
             assert!(abilities.deployment_refill.is_none());
         }
