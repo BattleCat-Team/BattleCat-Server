@@ -83,6 +83,22 @@ const PENALTY_SECONDS: usize = 3;
 const COURSE_START_SOUND: Id = id(0x4F6B_0196_2A67_7599, 0xF5FC_AE39_81C4_F285);
 const COURSE_END_SOUND: Id = id(0x4E74_E1F9_64DB_4CDC, 0xF4D9_3B24_179A_09A2);
 const COURSE_FAIL_SOUNDS: [Id; 2] = [id(0x44E0_FD97_5693_DD67, 0x04CF_2524_D956_4F89), id(0x4DA1_00EC_1FCC_7B67, 0x9A3B_86E8_F68A_4F8A)];
+/// The course's music, which had a script of its own: the start sound begins the first track, and each section of the course, reached in
+/// this order, changes to the next one: The Division, Rainbow Six, Far Cry New Dawn and Splinter Cell.
+const COURSE_TRACKS: [(PracticeVolume, Id); 4] = [
+    (PracticeVolume::Box { center: [-705.2596, 27.1646, 268.7433], size: [3.9212, 3.6454, 6.0562] },
+        id(0x4830_88A7_087A_E0CD, 0x8264_4E6B_B4E2_41B7)),
+    // This one is only 0.53 deep, so it includes the player's own radius: a fast player would pass it between two ticks.
+    (PracticeVolume::Box { center: [-681.9927, 27.0127, 253.5651], size: [2.7214, 4.3833, 1.2323] },
+        id(0x40DC_DF9C_6E3C_60BB, 0x6F15_3AB9_BF62_C180)),
+    (PracticeVolume::Box { center: [-686.9462, 30.4255, 238.4145], size: [2.4086, 3.0072, 2.7449] },
+        id(0x4547_5A0F_7FB8_4452, 0xF188_1594_A1BF_C9BB)),
+    (PracticeVolume::Box { center: [-716.3347, 28.8662, 229.5101], size: [2.8969, 3.0072, 2.053] },
+        id(0x4375_3A00_1382_C9FD, 0x4BA3_8F9E_C8A7_37AE)),
+];
+/// Whoever walks out past the start hears no course music any more.
+const COURSE_SILENCE: PracticeVolume = PracticeVolume::Box { center: [-726.929, 26.036, 263.1], size: [3.8648, 1.9113, 4.5483] };
+const COURSE_SILENCE_SOUND: Id = COURSE_FAIL_SOUNDS[1];
 /// The lock's instances, one per run; the challenge's follow.
 const FIRST_LOCK: u64 = 0x1_3000;
 const LOCKS: u64 = 0x800;
@@ -103,6 +119,9 @@ pub struct AssaultCourse {
     inside: bool,
     in_entry: bool,
     in_start: bool,
+    in_silence: bool,
+    /// How many of the course's track changes this run has heard.
+    tracks: usize,
     /// When the HUD stops showing the countdown's end.
     countdown_shown_until: Option<u64>,
     failed: bool,
@@ -118,7 +137,7 @@ pub struct AssaultCourse {
 impl AssaultCourse {
     pub fn new(owner: Id, zone: PracticeVolume) -> Self {
         // The script's first best time is 1800 s.
-        Self { owner, zone, run: Run::Free, inside: false, in_entry: false, in_start: false, countdown_shown_until: None, failed: false,
+        Self { owner, zone, run: Run::Free, inside: false, in_entry: false, in_start: false, in_silence: false, tracks: 0, countdown_shown_until: None, failed: false,
             seconds: 0., best: 1800., down: [None; COURSE_TARGETS.len()], killed: 0, penalty: 0, runs: 0 }
     }
 
@@ -178,6 +197,8 @@ impl AssaultCourse {
         self.in_entry = COURSE_ENTRY.contains(at);
         let steps_in = entered(COURSE_START.contains(at), &mut self.in_start);
         self.in_start = COURSE_START.contains(at);
+        if entered(COURSE_SILENCE.contains(at), &mut self.in_silence) { frames.extend(play(build, ids, &[COURSE_SILENCE_SOUND])); }
+        self.in_silence = COURSE_SILENCE.contains(at);
         if self.countdown_shown_until.is_some_and(|until| now >= until) { self.countdown_shown_until = None; }
         match &mut self.run {
             Run::Free => {
@@ -206,6 +227,9 @@ impl AssaultCourse {
                     frames.extend(play(build, ids, &COURSE_FAIL_SOUNDS));
                     frames.extend(match_info::practice_notification(build, ids, PracticeNotice::Abandoned, PracticePlace::AssaultCourse));
                     frames.extend(self.restart(build, ids));
+                } else if let Some(&(_, track)) = COURSE_TRACKS.get(self.tracks).filter(|(section, _)| section.contains(at)) {
+                    self.tracks += 1;
+                    frames.extend(play(build, ids, &[track]));
                 }
             }
         }
@@ -226,6 +250,7 @@ impl AssaultCourse {
     fn start(&mut self, build: &Build, ids: &mut IdTable, now: u64) -> Vec<u8> {
         self.run = Run::Running { since: now };
         self.countdown_shown_until = Some(now + SECOND_MS);
+        self.tracks = 0;
         let mut frames = self.stand_all(build, ids);
         frames.extend(interactions(build, ids, &[GATE], 1, false));
         frames.extend(play(build, ids, &[COURSE_START_SOUND]));
@@ -445,6 +470,8 @@ mod tests {
         fn challenge(&self) -> &RangeChallenge { self.stations.challenge.as_ref().unwrap() }
     }
 
+    fn contains(frames: &[u8], part: &[u8]) -> bool { frames.windows(part.len()).any(|window| window == part) }
+
     fn notices(build: &Build, frames: &[u8]) -> usize {
         let mut stream = FrameReader::default();
         stream.push(frames);
@@ -477,6 +504,39 @@ mod tests {
             assert_eq!((course.run, course.killed, course.penalty, course.failed), (Run::Free, 3, 45, false));
             assert!((5. ..5.3).contains(&course.seconds) && course.best == course.seconds);
             assert_eq!(course.down, [None; 18]);
+        }
+    }
+
+    #[test]
+    fn each_section_of_the_course_changes_the_music_once() {
+        let sections = [[-705.3, 26., 268.7], [-682., 26., 253.6], [-687., 30., 238.4], [-716.3, 28., 229.5]];
+        for build in [season2(), season3()] {
+            let mut player = Player::new(build);
+            let sounds = |frames: &[u8], player: &Player| {
+                let mut ids = player.ids.clone();
+                events::announce(build, &mut ids, &COURSE_TRACKS.map(|(_, track)| track));
+                events::announce(build, &mut ids, &[COURSE_SILENCE_SOUND]);
+                COURSE_TRACKS.iter().map(|&(_, track)| track).chain([COURSE_SILENCE_SOUND])
+                    .filter(|&sound| contains(frames, &events::agent_audio(build, LOCAL_PLAYER, sound, &mut ids))).collect::<Vec<_>>()
+            };
+            let frames = player.stay(sections[0], 50);
+            assert!(sounds(&frames, &player).is_empty(), "no music without a run");
+            player.stay(START, 3100);
+            assert!(matches!(player.course().run, Run::Running { .. }));
+            let frames = player.stay(sections[1], 50);
+            assert!(sounds(&frames, &player).is_empty(), "the sections come in order");
+            for (section, (_, track)) in sections.into_iter().zip(COURSE_TRACKS) {
+                let frames = player.stay(section, 500);
+                assert_eq!(sounds(&frames, &player), [track]);
+                player.stay(ON_COURSE, 50);
+                let frames = player.stay(section, 50);
+                assert!(sounds(&frames, &player).is_empty(), "each track starts once");
+            }
+            player.stay(END, 50);
+            let frames = player.stay([-727., 26., 263.1], 500);
+            assert_eq!(sounds(&frames, &player), [COURSE_SILENCE_SOUND]);
+            player.stay(START, 3100);
+            assert_eq!(player.course().tracks, 0, "the next run starts over");
         }
     }
 
