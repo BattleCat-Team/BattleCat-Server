@@ -37,9 +37,11 @@ struct Kill {
 
 fn feedback(member: &mut Member, (source, target): (Id, Id), weapon: Id, hit: &PlayerHit, wound: &Wound, burn: bool) -> Vec<u8> {
     let damage_type = if burn { damage_feedback::DAMAGE_TYPE_BURN } else { damage_feedback::DAMAGE_TYPE_PHYSICAL };
-    damage_feedback::Hit { source, target, weapon, origin: hit.origin, position: hit.impact, part: hit.part,
-        damage: wound.applied, health_lost: wound.health_lost, killed: wound.killed }
-        .message_with_options(member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed, damage_type, burn)
+    let feedback = damage_feedback::Hit { source, target, weapon, origin: hit.origin, position: hit.impact, part: hit.part,
+        damage: wound.applied, health_lost: wound.health_lost, killed: wound.killed };
+    let combat_source = if hit.melee { damage_feedback::COMBAT_SOURCE_MELEE } else if burn { damage_feedback::COMBAT_SOURCE_SKILLSCRIPT }
+        else { feedback.combat_source(member.build) };
+    feedback.message_with_options(member.build, &mut member.ids, combat_source, damage_type, burn)
 }
 
 /// Counts a kill in the killer's statistics; gives its streak, score and weapon XP.
