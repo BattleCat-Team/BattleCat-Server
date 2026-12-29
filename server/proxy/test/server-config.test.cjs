@@ -45,7 +45,7 @@ test("Practice settings have working defaults, accept the documented values and 
   assert.deepEqual(loadServerConfig(directory(t, ""), {}).practice,
     { sessionMinutes: 60, loadoutChange: "immediate", playersPerWorld: 1, zombieHorde: "rabbidhunt", abilityBots: true });
   const root = directory(t, "[Practice]\nSessionMinutes=15\nLoadoutChange=Respawn\nPlayersPerWorld=16\nZombieHorde=Ready\nAbilityBots=false\n");
-  assert.deepEqual(loadServerConfig(root, {}).practice, 
+  assert.deepEqual(loadServerConfig(root, {}).practice,
     { sessionMinutes: 15, loadoutChange: "respawn", playersPerWorld: 16, zombieHorde: "ready", abilityBots: false });
   assert.equal(loadServerConfig(root, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "90" }).practice.sessionMinutes, 90);
   for (const overrides of [{ XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "0" }, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "1441" },
