@@ -404,19 +404,37 @@ test("a throttled server gets no new players but keeps its matches", async (t) =
   assert.equal(lost().length, 0);
 });
 
-test("players who cannot join a server are moved, and several of them take it out of use", async (t) => {
+test("players who cannot join a server are moved, and several of them take an empty server out of use", async (t) => {
   const { world, hub, worker, player, menu, lost } = await outage(t);
   const us = await worker();
-  const joined = player("Joined"), blocked = player("Blocked");
-  await joined.admit(us, "menu");
-  const pass = async (seconds) => { for (let i = 0; i < seconds && !lost().length; i++) { world.now += 1000; await us.ping(); hub.tick(); } };
+  const blocked = player("Blocked");
+  const pass = async (seconds) => { for (let i = 0; i < seconds && !lost().length; i++) { world.now += 1000; await us.ping({ players: 0 }); hub.tick(); } };
   await pass(22);
-  assert.equal(joined.sent.length, 0);
   assert.equal(blocked.sent.length, 1);
   assert.equal(menu(blocked.session), LOCAL);
   player("Second"); player("Third");
   await pass(22);
   assert.equal(lost()[0].reason, "players cannot join it");
+});
+
+test("blocked players do not evict a worker with active players, and stale watches do not disconnect it", async (t) => {
+  const { worker, player, menu, lost, pass } = await outage(t);
+  const us = await worker();
+  const joined = player("Joined");
+  await joined.admit(us, "menu");
+  us.send({ t: "status", worlds: 1, players: 12 });
+  await pass(1);
+  const a = player("BlockedA"), b = player("BlockedB"), c = player("BlockedC");
+  await pass(22);
+  assert.equal(lost().length, 0);
+  assert.equal(joined.sent.length, 0);
+  assert.equal(menu(a.session), LOCAL);
+  assert.equal(menu(b.session), LOCAL);
+  assert.equal(menu(c.session), LOCAL);
+  // A stale watch for an unknown player after a reconnect must be ignored, not kill the link.
+  us.send({ t: "watch", id: 99, handle: "stale-session-handle" });
+  await pass(1);
+  assert.equal(lost().length, 0);
 });
 
 test("a worker only acts for players who were sent to it", async (t) => {

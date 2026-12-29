@@ -251,7 +251,9 @@ class ExtensionHub {
     if (message.t === "watch") {
       const id = message.id;
       const handle = String(message.handle ?? "");
-      if (!worker.admissions.has(handle)) throw Error("This player is not on this server");
+      // A worker reconnecting after a brief hub drop may still send watches for players whose
+      // admissions were cleared; ignore them instead of tearing down the worker link in a loop.
+      if (!worker.admissions.has(handle)) return;
       if (link.watches.has(id)) link.watches.get(id)();
       const unwatch = this.state.matchmaking.watch(handle, (lobby) => {
         this.send(link.socket, { t: "event", id, value: lobby });
@@ -602,7 +604,12 @@ class ExtensionHub {
       session.unreachable = (session.unreachable ?? new Set()).add(worker.id);
       worker.missed.add(session.claims.profileId);
       this.log("extension-join-missed", { id: worker.id, profile: session.claims.profileId });
-      if (worker.missed.size >= MISSED_JOINS) { this.lose(worker, "players cannot join it"); return; }
+      // Only evict a worker when nobody is playing on it; otherwise individual blocked/VPN players
+      // get moved elsewhere via returnToMenu without kicking active matches on a reachable node.
+      if (worker.players === 0 && worker.missed.size >= MISSED_JOINS) {
+        this.lose(worker, "players cannot join it");
+        return;
+      }
       this.returnToMenu(session);
     }
   }
