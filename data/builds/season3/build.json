@@ -418,7 +418,8 @@
       "playCasual",
       "playShootingGallery",
       "playHighlightedMode",
-      "playScreenWithNewModeShortcut"
+      "playScreenWithNewModeShortcut",
+      "fastMatch"
     ],
     "menuHiddenSwitches": [
       "battlePass",

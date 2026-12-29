@@ -36,7 +36,7 @@ class MatchAllocations {
     this.hosting = hosting;
     if (hosts) hosts.allocations = this;
     if (this.matchmaking) {
-      this.matchmaking.onLateJoin = (members, selected, party) => this.lateJoin(members, selected, party);
+      this.matchmaking.onLateJoin = (members, selected, party, region) => this.lateJoin(members, selected, party, region);
     }
   }
 
@@ -88,7 +88,7 @@ class MatchAllocations {
     for (const { team } of placements) rosterTeamSizes[team]++;
     const firstSession = members.length ? this.issuedTokens.get(members[0].authentication) : null;
     const chosenExtension = !p2p && this.extensions && firstSession
-      ? this.extensions.chooseForLobby(members, lobby.build, resolveGameServer(this.matchServer, firstSession))
+      ? this.extensions.chooseForLobby(members, lobby.build, resolveGameServer(this.matchServer, firstSession), lobby.anyRegion ? null : lobby.region)
       : null;
     // Complete every credential and placement before publishing any assignment.
     const pending = members.map((member, index) => {
@@ -239,9 +239,10 @@ class MatchAllocations {
     return true;
   }
 
-  /// Assigns a solo player or party into an open slot (replacing a bot) of an eligible running match.
+  /// Assigns a solo player or party into an open slot (replacing a bot) of an eligible running match,
+  /// in `region` if one is given.
   /// Returns the wire response (playerCount + matchAssignment) on success, or null if none qualifies.
-  lateJoin(members, selected, party) {
+  lateJoin(members, selected, party, region = null) {
     this.prune();
     if (!members.length) return null;
     const build = members[0].build;
@@ -253,6 +254,7 @@ class MatchAllocations {
     for (const record of this.running.values()) {
       if (record.build !== build || (record.p2p && !allCanP2p) || !this.canLateJoin(record, now)) continue;
       if (record.extensionId && !this.extensions.canReach(members, record.extensionId)) continue;
+      if (region && record.region && record.region.toLowerCase() !== region.toLowerCase()) continue;
       if (record.p2p && this.hosts && !this.hosts.canJoin(record, [...profiles])) continue;
       if (!selected.some(p => p.screen !== 6 && p.modes.includes(record.mode) && p.maps.includes(record.map))) continue;
       const active = record.players.filter(p => !["left", "failed"].includes(p.state));

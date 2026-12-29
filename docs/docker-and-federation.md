@@ -125,7 +125,7 @@ Official Extension VPS servers are community-provided VPS instances under the Ba
 - Players stay on **BattleCat Official** (`185.246.152.87`) with one shared account, party, friends list, chat, and matchmaking pool.
 - The launcher pings every online official extension region (via each worker's lightweight TCP ping port, default `20001/tcp`) and defaults to **Auto (closest)** with an optional manual region override.
 - Menus & Practice Zone run on the player's closest extension VPS.
-- Matchmaking prefers same-region lobbies and spills over to the lowest-ping cross-region lobby after `SpilloverSeconds` (default 20s); each match is hosted on the extension VPS with the lowest average/worst-case ping for its lobby.
+- A playlist chosen in the Play menu searches only the player's region, and its match runs there. Quick Play on the home screen (every unranked playlist) looks in the player's region first and then in all others, nearest first; such a match runs on the extension VPS with the lowest average/worst-case ping for its lobby, unless a player from the Play menu joined it.
 
 When an extension VPS fails, its players move instead of getting stuck:
 
@@ -149,7 +149,6 @@ XD_EXTENSIONS_PORT=11009
 XD_EXTENSIONS_LOCAL_REGION=EU
 XD_EXTENSIONS_LOCAL_LABEL=EU (Main)
 XD_EXTENSIONS_SECRET=<generate-a-long-random-secret>
-XD_EXTENSIONS_SPILLOVER_SECONDS=20
 XD_EXTENSIONS_WEBHOOK=<discord-webhook>
 BATTLECAT_VERSION=<version-of-this-server>
 ```

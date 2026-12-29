@@ -950,7 +950,6 @@ impl App {
         let local_region = data["localRegion"].as_str().unwrap_or("EU");
         let local_label = data["localLabel"].as_str().unwrap_or("EU (Main)");
         let hub_port = data["port"].as_u64().unwrap_or(11009);
-        let spillover = data["spilloverSeconds"].as_u64().unwrap_or(20);
         let enforce_version = data["enforceVersion"].as_bool().unwrap_or(true);
         let required_version = data["requiredVersion"].as_str().filter(|s| !s.is_empty());
 
@@ -969,12 +968,10 @@ impl App {
 
                 ui.label(RichText::new("Players (Main / Workers)").weak());
                 ui.label(RichText::new(format!("{main_players} / {worker_players}  (total {})", main_players + worker_players)).strong());
-                ui.label(RichText::new("Spillover timeout").weak());
-                ui.label(format!("{spillover}s"));
-                ui.end_row();
-
                 ui.label(RichText::new("Worker worlds").weak());
                 ui.label(RichText::new(worker_worlds.to_string()).strong());
+                ui.end_row();
+
                 ui.label(RichText::new("Version check").weak());
                 let ver_text = match (enforce_version, required_version) {
                     (true, Some(req)) => format!("Enforced ({req})"),

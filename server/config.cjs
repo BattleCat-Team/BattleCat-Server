@@ -211,7 +211,6 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     region: String(extValue("Region", "XD_EXTENSIONS_LOCAL_REGION", "EU")).trim().slice(0, 32) || "EU",
     label: String(extValue("Label", "XD_EXTENSIONS_LOCAL_LABEL", "EU (Main)")).trim().slice(0, 64) || "EU (Main)",
     secret: extensionsSecret,
-    spilloverSeconds: extWhole("SpilloverSeconds", "XD_EXTENSIONS_SPILLOVER_SECONDS", 20, 0, 120),
   });
   const name = value("Name", "SERVER_NAME", "BattleCat");
   const wsPort = port("WebSocketPort", "WS_PORT", 8443);
@@ -469,7 +468,6 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     } : {}),
     XD_EXTENSIONS_LOCAL_REGION: settings.extensions.region,
     XD_EXTENSIONS_LOCAL_LABEL: settings.extensions.label,
-    XD_EXTENSIONS_SPILLOVER_SECONDS: String(settings.extensions.spilloverSeconds),
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),

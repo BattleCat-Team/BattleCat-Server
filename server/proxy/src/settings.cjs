@@ -62,7 +62,6 @@ function extensionSettings(env, port) {
     localLabel: String(env.XD_EXTENSIONS_LOCAL_LABEL || "EU (Main)").trim().slice(0, 64) || "EU (Main)",
     localPingPort: port("PORT", 443),
     xpLimits: xpLimits(env),
-    spilloverMs: integer(env, "XD_EXTENSIONS_SPILLOVER_SECONDS", 20, 0, 120) * 1000,
     maxPlayers: integer(env, "XD_EXTENSIONS_MAX_PLAYERS", 0, 0, 100_000),
     enforceVersion: env.XD_EXTENSIONS_ENFORCE_VERSION !== "false",
     /// Workers run the version of this server; a build without one accepts any.
