@@ -384,6 +384,8 @@ impl Recorder {
     /// The match ended by its rules; without this the recording counts as cut off.
     pub fn completed(&mut self) { self.complete = true; }
 
+    pub fn seconds(&self) -> u32 { (self.at / 1000).min(u64::from(u32::MAX)) as u32 }
+
     fn id(&mut self, id: Id) {
         if let Some(&index) = self.ids.get(&id) { return self.block.uint(index); }
         self.ids.insert(id, self.ids.len() as u32 + 1);
