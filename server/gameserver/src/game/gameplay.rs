@@ -379,6 +379,11 @@ impl Gameplay {
         if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props, skip_buttons)); }
     }
 
+    /// The player's damage around the Assault Course's targets.
+    pub fn strike_course(&mut self, build: &Build, ids: &IdTable, now: u64, struck: impl Fn([f32; 3]) -> bool) -> Vec<u8> {
+        self.stations.as_mut().and_then(|stations| stations.course.as_mut()).map_or_else(Vec::new, |course| course.strike(build, ids, now, struck))
+    }
+
     /// The player's use of a prop of the Practice stations.
     pub fn use_station(&mut self, build: &Build, ids: &mut IdTable, prop: Id, now: u64) -> Vec<u8> {
         let clock = self.player.snapshot_clock(build, now);

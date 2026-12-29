@@ -76,6 +76,22 @@ pub const COURSE_TARGETS: [Id; 18] = [
     id(0x6DA7_9C2F_61A9_EB3F, 0x0007_FFFD_43DA_E6D1), id(0x93D8_B0CA_6185_41DC, 0x000A_D3C3_36EA_948E),
     id(0x93D8_B0CA_6185_41DC, 0x000A_D3C4_453F_1E83), id(0x93D8_B0CA_6185_41DC, 0x000A_D3CA_C6FD_469A),
 ];
+/// The middle of each target's disc, where the clients' map has it.
+const TARGET_CENTRES: [[f32; 3]; COURSE_TARGETS.len()] = [
+    [-710.750, 26.319, 260.317], [-713.286, 26.224, 268.826], [-695.382, 26.322, 268.109],
+    [-698.196, 25.999, 258.777], [-698.061, 26.615, 258.399], [-678.862, 26.655, 262.853],
+    [-678.862, 26.655, 263.709], [-679.255, 26.371, 245.723], [-678.302, 26.375, 244.567],
+    [-684.878, 30.088, 236.414], [-680.228, 30.252, 234.462], [-697.724, 26.520, 235.534],
+    [-710.496, 30.145, 245.814], [-710.496, 30.145, 245.104], [-727.139, 28.717, 230.532],
+    [-722.303, 28.515, 244.821], [-728.754, 27.657, 253.373], [-725.323, 28.189, 243.141],
+];
+/// The size of that disc.
+pub const TARGET_RADIUS: f32 = 0.22;
+/// Where a prop's disc is, if it is a course target.
+pub fn target_centre(prop: Id) -> Option<[f32; 3]> {
+    COURSE_TARGETS.iter().position(|&target| target == prop).map(|index| TARGET_CENTRES[index])
+}
+
 /// Outside a run a target stands up again after this long.
 const TARGET_RETURN_MS: u64 = 2000;
 /// `ShootingRange_PenaltyPerTargetMovementZone`, which the HUD adds to the time.
@@ -84,15 +100,15 @@ const COURSE_START_SOUND: Id = id(0x4F6B_0196_2A67_7599, 0xF5FC_AE39_81C4_F285);
 const COURSE_END_SOUND: Id = id(0x4E74_E1F9_64DB_4CDC, 0xF4D9_3B24_179A_09A2);
 const COURSE_FAIL_SOUNDS: [Id; 2] = [id(0x44E0_FD97_5693_DD67, 0x04CF_2524_D956_4F89), id(0x4DA1_00EC_1FCC_7B67, 0x9A3B_86E8_F68A_4F8A)];
 /// The course's music, which had a script of its own: the start sound begins the first track, and each section of the course, reached in
-/// this order, changes to the next one: The Division, Rainbow Six, Rabbids and Splinter Cell. The script's third is Far Cry
-/// New Dawn's, which the clients' sound bank no longer has; Rabbids is the one track there that the script leaves out.
+/// this order, changes to the next one: The Division, Rainbow Six, Far Cry New Dawn and Splinter Cell. The game dropped the
+/// third from its sound banks and our client puts it back; without it Rainbow Six plays on.
 const COURSE_TRACKS: [(PracticeVolume, Id); 4] = [
     (PracticeVolume::Box { center: [-705.2596, 27.1646, 268.7433], size: [3.9212, 3.6454, 6.0562] },
         id(0x4830_88A7_087A_E0CD, 0x8264_4E6B_B4E2_41B7)),
     (PracticeVolume::Box { center: [-681.9927, 27.0127, 253.5651], size: [2.7214, 4.3833, 0.5323] },
         id(0x40DC_DF9C_6E3C_60BB, 0x6F15_3AB9_BF62_C180)),
     (PracticeVolume::Box { center: [-686.9462, 30.4255, 238.4145], size: [2.4086, 3.0072, 2.7449] },
-        id(0x44B1_9E07_ADFE_8909, 0x3AE0_184E_646B_65A6)),
+        id(0x4547_5A0F_7FB8_4452, 0xF188_1594_A1BF_C9BB)),
     (PracticeVolume::Box { center: [-716.3347, 28.8662, 229.5101], size: [2.8969, 3.0072, 2.053] },
         id(0x4375_3A00_1382_C9FD, 0x4BA3_8F9E_C8A7_37AE)),
 ];
@@ -166,7 +182,8 @@ impl AssaultCourse {
 
     pub fn state(&self) -> serde_json::Value {
         serde_json::json!({"run": format!("{:?}", self.run), "inside": self.inside, "killed": self.killed, "penalty": self.penalty,
-            "seconds": self.seconds, "best": self.best, "failed": self.failed})
+            "seconds": self.seconds, "best": self.best, "failed": self.failed,
+            "down": (0..self.down.len()).filter(|&target| self.down[target].is_some()).collect::<Vec<_>>()})
     }
 
     fn show(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
@@ -291,6 +308,12 @@ impl AssaultCourse {
             frames.extend(self.show(build, ids));
         }
         frames
+    }
+
+    /// The player's blast, fire or other damage that no client reports as a hit: every target falls whose centre is `struck`.
+    pub fn strike(&mut self, build: &Build, ids: &IdTable, now: u64, struck: impl Fn([f32; 3]) -> bool) -> Vec<u8> {
+        COURSE_TARGETS.iter().zip(TARGET_CENTRES).filter(|&(_, centre)| struck(centre))
+            .flat_map(|(&target, _)| self.hit(build, ids, target, now)).collect()
     }
 }
 

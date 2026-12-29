@@ -37,6 +37,9 @@ impl Instance {
             let team = member.team;
             for (_, weapon, area, origin) in areas {
                 let origin = std::array::from_fn(|i| origin[i] + area.offset[i]);
+                if area.damage > 0. {
+                    self.strike_course(source, |centre| instance_ability_zone::in_column(origin, area.radius, area.height, centre));
+                }
                 for victim in 0..self.members.len() {
                     let member = &mut self.members[victim].member;
                     if team.is_none() || member.team.is_none() || member.team == team { continue; }

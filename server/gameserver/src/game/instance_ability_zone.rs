@@ -4,7 +4,7 @@
 //! the bots stand where their behaviour works.
 use super::*;
 use super::super::{bots::{Drill, ForceUse}, data_storage::{self, Item, Value}, events, match_info::{self, PracticeNotice, PracticePlace}, team::Team,
-    practice_courses::CHALLENGE_SWITCH, zone_control};
+    practice_courses::{CHALLENGE_SWITCH, TARGET_RADIUS}, zone_control};
 use crate::{content::{Spawn, in_prism}, wire::{IdTable, Writer}};
 
 /// The hall's floor: the lowest and highest x and z.
@@ -135,9 +135,37 @@ fn show_area(build: &crate::build::Build, inside: bool, behaviour: Behaviour, id
     frames
 }
 
+/// Whether a course target at `centre` reaches into a column that stands on `base`.
+pub(super) fn in_column(base: [f32; 3], radius: f32, height: f32, centre: [f32; 3]) -> bool {
+    (centre[0] - base[0]).hypot(centre[2] - base[2]) <= radius + TARGET_RADIUS
+        && (base[1] - TARGET_RADIUS..=base[1] + height + TARGET_RADIUS).contains(&centre[1])
+}
+
 impl Instance {
     pub(super) fn is_practice(&self) -> bool {
         self.members.first().is_some_and(|seat| seat.member.world.kind == WorldKind::Practice)
+    }
+
+    /// Fells the Assault Course's targets that damage of the player at `source` reaches, by their centres. Practice has no
+    /// baked collision, so walls stop none of it.
+    pub(super) fn strike_course(&mut self, source: usize, struck: impl Fn([f32; 3]) -> bool) {
+        let seat = &mut self.members[source];
+        let member = &mut seat.member;
+        let (build, now) = (member.build, member.server_clock());
+        let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        let frames = gameplay.strike_course(build, &member.ids, now, struck);
+        if !frames.is_empty() { seat.send(("course-targets", frames), &self.log); }
+    }
+
+    /// The same for an explosion.
+    pub(super) fn blast_course(&mut self, source: usize, origin: [f32; 3], blast: crate::content::Blast) {
+        self.strike_course(source, |centre| blast.damage((distance(origin, centre) - TARGET_RADIUS).max(0.)) > 0.);
+    }
+
+    /// The same for fire on the ground.
+    pub(super) fn burn_course(&mut self, source: usize, patches: &[[f32; 3]], radius: f32) {
+        self.strike_course(source, |centre| patches.iter().any(|patch|
+            in_column(*patch, radius, SOLDIER_HEIGHT, centre)));
     }
 
     /// Keeps the area's bots while a player is there, and tells each player about it.

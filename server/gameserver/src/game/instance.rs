@@ -1688,6 +1688,10 @@ impl Instance {
             }
             None
         }) else {
+            if let Some(centre) = super::practice_courses::target_centre(target) {
+                if distance(above(origin, BODY_HEIGHT), centre) <= melee.range + MELEE_TOLERANCE { self.strike_course(index, |at| at == centre); }
+                return;
+            }
             let wires: Vec<String> = self.members.iter().filter_map(|seat| {
                 let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
                 let gameplay = seat.member.gameplay.as_ref()?;
@@ -3803,6 +3807,7 @@ impl Instance {
             let team = self.members[source].member.team;
             let origin = deployment.position();
             let blast = build.blasts[&deployment.weapon()];
+            self.blast_course(source, origin, blast);
             let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -3903,6 +3908,7 @@ impl Instance {
                 }
                 Some((index, impact))
             }).collect();
+            self.strike_course(source, |centre| distance(origin, centre) <= area.radius);
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
                     amount: area.damage, rewind: 0, melee: false, hard_headed: false });
@@ -3943,6 +3949,7 @@ impl Instance {
                     && self.segment_defense_hit(team, None, origin, impact).is_none())
                     .then_some((index, impact))
             }).collect();
+            self.strike_course(source, |centre| in_cone(origin, direction, centre, flame.radius as f32, flame.angle_degrees as f32));
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
                     amount: flame.damage as f32, rewind: 0, melee: false, hard_headed: false });
@@ -3993,6 +4000,8 @@ impl Instance {
                         "instance": self.id, "conn": conn, "origin": origin, "targets": victims.len(),
                     }));
                 }
+                if blast { self.blast_course(source, origin, explosion); }
+                self.burn_course(source, &patches, fire.patch_radius);
                 for (victim, impact, amount, burning) in victims {
                     if amount > 0. {
                         self.damage_player(source, victim, grenade.weapon(), PlayerHit { origin, impact,
@@ -4033,6 +4042,7 @@ impl Instance {
         }).collect();
         for patch in patches {
             let Some(source) = self.index_of(patch.source) else { continue; };
+            self.burn_course(source, &[patch.position], patch.radius);
             let team = self.members[source].member.team;
             for victim in 0..self.members.len() {
                 let member = &mut self.members[victim].member;
@@ -6350,6 +6360,45 @@ mod tests {
         assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().player.shown_health(), 100);
         assert_eq!(opcodes(&mut queues[2]).into_iter().filter(|&op| op == opcode).count(), 1,
             "only the departing player's status ends on the enemy client");
+    }
+
+    #[tokio::test]
+    async fn blasts_blades_and_melee_fell_the_course_targets_they_reach() {
+        use super::super::practice_courses::COURSE_TARGETS;
+        let log = log("course-targets");
+        let mut member = playing(1, &log);
+        let build = member.build;
+        super::super::events::announce(build, &mut member.ids, &COURSE_TARGETS);
+        member.team = Some(super::super::team::Team::Alpha);
+        member.gameplay.as_mut().unwrap().player.position.position = [-710.7, 25.6, 261.3];
+        let (outgoing, mut queue) = channel(64);
+        let mut instance = instance(WorldKind::Practice, None, vec![Seat { member, outgoing, slot: 0 }], &log);
+        let down = |instance: &Instance| instance.members[0].member.gameplay.as_ref().unwrap().admin_state()["assaultCourse"]["down"].clone();
+        assert_eq!(down(&instance), json!([]));
+
+        let frag = crate::content::items::FRAG;
+        instance.explode(0, frag, [-705., 25.6, 200.], build.blasts[&frag], None, None, None);
+        assert_eq!(down(&instance), json!([]), "too far from every target");
+        assert!(opcodes(&mut queue).is_empty());
+        instance.explode(0, frag, [-710.7, 25.6, 260.8], build.blasts[&frag], None, None, None);
+        assert!(down(&instance).as_array().unwrap().contains(&json!(0)));
+        assert!(!opcodes(&mut queue).is_empty(), "the player sees them fall");
+
+        instance.burn_course(0, &[[-683., 29.4, 236.4]], 2.);
+        assert!(down(&instance).as_array().unwrap().contains(&json!(9)));
+        let swing = |target: usize| {
+            let mut w = crate::wire::Writer::default();
+            w.raw_id(COURSE_TARGETS[target]);
+            for v in [0.0f32, 0., 1.] { w.float(v); }
+            w.byte(1);
+            w.into_bytes()
+        };
+        let player = &mut instance.members[0].member.gameplay.as_mut().unwrap().player;
+        player.position.position = [-727.1, 28., 231.5];
+        instance.melee(0, &swing(15));
+        assert!(!down(&instance).as_array().unwrap().contains(&json!(15)), "out of reach");
+        instance.melee(0, &swing(14));
+        assert!(down(&instance).as_array().unwrap().contains(&json!(14)));
     }
 
     #[tokio::test]
@@ -9154,6 +9203,39 @@ mod tests {
         member.stats.healing_done = 200;
         member.award_action_medals(1.);
         assert_eq!(member.player.progression.xp - xp, 400);
+    }
+
+    #[tokio::test]
+    async fn turrets_and_legion_attack_in_practice_without_baked_collision() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        let frame = crate::wire::Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        for ability in ["657B1595593EA9AC000034C46FE37752", "2705146762F33EE90002FC1610ACC35B"] {
+            let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);
+            instance.share();
+            let ability = crate::content::get().ability(Id::from_guid(ability).unwrap()).unwrap();
+            let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("a device"); };
+            let mut request = input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+            request.end.position = [0.; 3];
+            request.end.elapsed_ms = 0;
+            let owner = &mut instance.members[0].member;
+            let now = owner.server_clock();
+            let device = super::super::skills::Deployment::accepted(&request, npc, ability.item, request.input_clock, now - 9000,
+                Id { low: 0x410, ..LOCAL_PLAYER }, Id { low: 0x411, ..LOCAL_PLAYER }).linked_since(now - 5000);
+            owner.ids.add(&device.npc_resources());
+            owner.ids.add(&device.graph_ids());
+            owner.gameplay.as_mut().unwrap().player.abilities.deployment = Some(device);
+            let hurt = |instance: &Instance| instance.members[1].member.gameplay.as_ref().unwrap().player.health < 100.;
+            let hunts = |instance: &Instance| instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment
+                .is_some_and(|device| device.prey() == Some(2));
+            for _ in 0..40 {
+                instance.legions();
+                instance.turrets();
+                if hurt(&instance) || hunts(&instance) { break; }
+                for seat in &mut instance.members { seat.member.started -= Duration::from_millis(50); }
+            }
+            assert!(if npc.legion.is_some() { hunts(&instance) } else { hurt(&instance) });
+        }
     }
 
     #[tokio::test]

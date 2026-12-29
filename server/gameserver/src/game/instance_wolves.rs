@@ -2,7 +2,7 @@ use super::*;
 
 impl Instance {
     pub(super) fn legions(&mut self) {
-        let opened = self.opened_checkpoints();
+        let (opened, practice) = (self.opened_checkpoints(), self.is_practice());
         for owner in 0..self.members.len() {
             let member = &self.members[owner].member;
             let now = member.server_clock();
@@ -40,7 +40,7 @@ impl Instance {
                 let range = distance(device.position(), point);
                 let locked = device.prey() == Some(seat.member.conn());
                 if device.prey().is_some() && !locked { return None; }
-                (locked || range <= config.detect_radius && collision.is_some_and(|map| in_sight(map, device.position(), point)))
+                (locked || range <= config.detect_radius && collision.map_or(practice, |map| in_sight(map, device.position(), point)))
                     .then_some((seat.member.conn(), point, range))
             }).min_by(|a, b| a.2.total_cmp(&b.2));
             if device.legion_detonates(now, target.map(|(_, at, _)| at)) {
@@ -60,6 +60,7 @@ impl Instance {
                 let frames = gameplay.player.abilities.detonate_legion(member.build, &mut gameplay.player.inventory, &mut member.ids, now);
                 self.members[owner].send(("legion-detonate", frames), &self.log);
                 self.show(owner);
+                self.blast_course(source, origin, config.blast);
                 for (victim, impact, amount) in victims {
                     self.damage_player(source, victim, device.weapon(), PlayerHit { origin, impact, part: TargetPart::Body,
                         amount, rewind: 0, melee: false, hard_headed: false });

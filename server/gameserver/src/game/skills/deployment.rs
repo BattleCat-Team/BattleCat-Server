@@ -459,6 +459,10 @@ impl Deployment {
 
     pub fn linked(&self) -> bool { self.phase == Phase::Linked }
 
+    /// The device as if its client had linked it at `now`.
+    #[cfg(test)]
+    pub fn linked_since(self, now: u64) -> Self { Self { phase: Phase::Linked, linked_at: now, ..self } }
+
     /// Whether the device has hit the ground (including while unfolding during `spawn_delay_ms` or `Spawning`).
     pub fn landed(&self, now: u64) -> bool {
         self.phase != Phase::Flying || now >= self.deploy_at.saturating_sub(self.npc.spawn_delay_ms)
