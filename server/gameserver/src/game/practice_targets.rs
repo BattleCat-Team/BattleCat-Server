@@ -342,7 +342,7 @@ mod tests {
                 let mut reader = Reader::new(&message.body);
                 assert_eq!(reader.uint().unwrap(), ids.index(LOCAL_PLAYER).unwrap());
                 reader.finite_vec3().unwrap();
-                assert_eq!(reader.byte().unwrap(), 18, "critical hit");
+                assert_eq!(reader.byte().unwrap(), 18, "weapon hit");
                 reader.uint().unwrap();
                 reader.finite_vec3().unwrap();
                 reader.uint().unwrap();

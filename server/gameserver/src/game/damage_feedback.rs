@@ -7,6 +7,7 @@ use super::team::{self, Team};
 
 pub const COMBAT_SOURCE_INVALID: i32 = 0;
 pub const COMBAT_SOURCE_SKILLSCRIPT: i32 = 1;
+pub const COMBAT_SOURCE_WEAPON: i32 = 2;
 pub const COMBAT_SOURCE_ENVIRONMENT: i32 = 3;
 pub const COMBAT_SOURCE_MELEE: i32 = 4;
 
@@ -33,35 +34,36 @@ pub struct Hit {
 
 impl Hit {
     pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
-        self.message_with_critical(build, ids, self.part == TargetPart::Head)
+        self.message_with_options(build, ids, self.combat_source(build), DAMAGE_TYPE_PHYSICAL, false)
     }
 
-    /// Encodes hit feedback with an explicit critical-hitmarker flag (set to `false` when Hard Hat
-    /// negates the headshot multiplier while still preserving `TargetPart::Head` for helmet-spark VFX).
-    pub fn message_with_critical(&self, build: &Build, ids: &mut IdTable, critical: bool) -> Vec<u8> {
-        self.message_with_options(build, ids, critical, DAMAGE_TYPE_PHYSICAL, false)
+    /// The combat source of a hit that is neither melee nor a burn: a gun the client traces itself, or a skill.
+    pub fn combat_source(&self, build: &Build) -> i32 {
+        if build.combat.weapons.contains_key(&self.weapon) { COMBAT_SOURCE_WEAPON } else { COMBAT_SOURCE_SKILLSCRIPT }
     }
 
-    /// Encodes hit feedback with an explicit damage type and directional-indicator suppression flag.
-    pub fn message_with_options(&self, build: &Build, ids: &mut IdTable, critical: bool, damage_type: i32, suppress_direction: bool) -> Vec<u8> {
+    /// Encodes hit feedback with an explicit combat source, damage type and directional-indicator suppression flag.
+    pub fn message_with_options(&self, build: &Build, ids: &mut IdTable, combat_source: i32, damage_type: i32, suppress_direction: bool) -> Vec<u8> {
         let part = body_part(self.part);
         let mut frames = super::events::announce(build, ids, &[self.weapon, part]);
         let mut w = Writer::with_ids(ids);
-        self.write_with(build.codec, &mut w, part, critical, damage_type, suppress_direction);
+        self.write_with(build.codec, &mut w, part, combat_source, damage_type, suppress_direction);
         frames.extend(w.into_message(build.events.damage_feedback));
         frames
     }
 
     #[cfg(test)]
-    fn write(&self, codec: Codec, w: &mut Writer<'_>, part: Id, critical: bool) {
-        self.write_with(codec, w, part, critical, DAMAGE_TYPE_PHYSICAL, false);
+    fn write(&self, codec: Codec, w: &mut Writer<'_>, part: Id, combat_source: i32) {
+        self.write_with(codec, w, part, combat_source, DAMAGE_TYPE_PHYSICAL, false);
     }
 
-    fn write_with(&self, codec: Codec, w: &mut Writer<'_>, part: Id, critical: bool, damage_type: i32, suppress_direction: bool) {
+    fn write_with(&self, codec: Codec, w: &mut Writer<'_>, part: Id, combat_source: i32, damage_type: i32, suppress_direction: bool) {
         w.id(self.source);
         for value in self.origin { w.float(value); }
-        // Native packed hit flags: bit 1 is a hit, bits 3..5 hold normal/critical, bit 6 suppresses the direction marker.
-        let flags = 2 | if critical { 2 << 3 } else { 1 << 3 } | if suppress_direction { HIT_FLAG_SUPPRESS_DIRECTION } else { 0 };
+        // Native packed hit flags: bit 1 is a hit, bits 3..5 hold the combat source, bit 6 suppresses the direction marker.
+        // The client plays a gun's hit sound itself when its shot hits, and a second one here for a skill or melee
+        // source (S3 `117c0b0`). It tells headshots by `part`.
+        let flags = 2 | (combat_source as u8) << 3 | if suppress_direction { HIT_FLAG_SUPPRESS_DIRECTION } else { 0 };
         w.byte(flags);
         // S2's original serializer writes the first hit flag byte twice.
         if codec == Codec::Season2 { w.byte(flags); }
@@ -355,45 +357,35 @@ mod tests {
             (Codec::Season3, fixture!("season3-target-damage-raw"), fixture!("season3-target-kill-raw")),
         ] {
             let mut w = Writer::default();
-            hit.write(codec, &mut w, body_part(hit.part), true);
+            hit.write(codec, &mut w, body_part(hit.part), COMBAT_SOURCE_WEAPON);
             assert_eq!(w.into_bytes(), normal);
             let mut w = Writer::default();
-            Hit { killed: true, ..hit }.write(codec, &mut w, body_part(hit.part), true);
+            Hit { killed: true, ..hit }.write(codec, &mut w, body_part(hit.part), COMBAT_SOURCE_WEAPON);
             assert_eq!(w.into_bytes(), killed);
         }
     }
 
     #[test]
-    fn hard_hat_negated_headshot_clears_critical_flag_while_preserving_head_part() {
-        let head = Hit {
-            source: super::super::world::LOCAL_PLAYER,
-            target: Id { low: 0x10000, high: 0x100000000 },
-            weapon: Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap(),
-            origin: [0.0; 3],
-            position: [1.0; 3],
-            part: TargetPart::Head,
-            damage: 20.0,
-            health_lost: 20,
-            killed: false,
-        };
-        let head_part = body_part(TargetPart::Head);
-        let mut crit_ids = IdTable::default();
-        crit_ids.add(&[Id::NULL, head.source, head.target, head.weapon, head_part]);
-        let mut plain_ids = crit_ids.clone();
+    fn a_hit_names_what_dealt_it_whatever_part_it_hits() {
+        let gun = Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap();
+        let firebomb = Id::from_guid("2736EF8C61FC79A20002BA8DDD6A19EA").unwrap();
         for build in crate::build::all() {
-            let mut w_crit = Writer::with_ids(&crit_ids);
-            head.write(build.codec, &mut w_crit, head_part, true);
-            let crit_bytes = w_crit.into_bytes();
-
-            let mut w_plain = Writer::with_ids(&plain_ids);
-            head.write(build.codec, &mut w_plain, head_part, false);
-            let plain_bytes = w_plain.into_bytes();
-
-            assert_eq!(crit_bytes.len(), plain_bytes.len());
-            assert_ne!(crit_bytes, plain_bytes);
-            // Both messages must announce TargetPart::Head so client Trait008 helmet-spark VFX triggers.
-            let msg = head.message_with_critical(build, &mut plain_ids, false);
-            assert!(!msg.is_empty());
+            for (weapon, expected) in [(gun, COMBAT_SOURCE_WEAPON), (firebomb, COMBAT_SOURCE_SKILLSCRIPT)] {
+                for part in [TargetPart::Head, TargetPart::UpperBody, TargetPart::Body] {
+                    let hit = Hit { source: super::super::world::LOCAL_PLAYER, target: Id { low: 0x10000, high: 0x100000000 }, weapon,
+                        origin: [0.; 3], position: [1.; 3], part, damage: 20., health_lost: 20, killed: false };
+                    let mut ids = IdTable::default();
+                    ids.add(&[Id::NULL, hit.source, hit.target]);
+                    let mut frames = crate::wire::FrameReader::default();
+                    frames.push(&hit.message(build, &mut ids));
+                    let body = std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| crate::wire::Message::parse(&frame).unwrap())
+                        .find(|message| message.opcode == build.events.damage_feedback).unwrap().body;
+                    let mut r = Reader::new(&body);
+                    r.uint().unwrap();
+                    r.finite_vec3().unwrap();
+                    assert_eq!(i32::from(r.byte().unwrap() >> 3 & 7), expected, "{} {part:?}", build.name);
+                }
+            }
         }
     }
 
@@ -462,7 +454,7 @@ mod tests {
         ids.add(&[Id::NULL, hit.source, hit.target, talent, part]);
         for build in crate::build::all() {
             let mut w = Writer::with_ids(&ids);
-            hit.write_with(build.codec, &mut w, part, false, DAMAGE_TYPE_BURN, true);
+            hit.write_with(build.codec, &mut w, part, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN, true);
             let bytes = w.into_bytes();
             let mut r = Reader::new(&bytes);
             assert_eq!(r.uint().unwrap(), ids.index(hit.source).unwrap());

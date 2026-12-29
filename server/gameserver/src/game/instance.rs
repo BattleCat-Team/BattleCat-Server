@@ -8603,8 +8603,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hard_hat_negates_headshot_multiplier_and_sends_non_critical_hitmarker() {
-        use super::super::team::Team::{Alpha, Bravo};
+    async fn player_hits_name_a_gun_or_melee_as_their_source() {
+        use super::super::{damage_feedback::{COMBAT_SOURCE_MELEE, COMBAT_SOURCE_WEAPON}, team::Team::{Alpha, Bravo}};
         for build in [crate::build::season2(), crate::build::season3()] {
             let log = log(&format!("hard-hat-{}", build.name));
             let mut members = Vec::new();
@@ -8632,7 +8632,7 @@ mod tests {
             for q in &mut queues { opcodes(q); }
             let weapon = crate::content::get().loadouts[0].primary.item_type;
 
-            let hit_flag_nibble = |queue: &mut tokio::sync::mpsc::Receiver<Outgoing>| {
+            let combat_source = |queue: &mut tokio::sync::mpsc::Receiver<Outgoing>| {
                 let mut reader = crate::wire::FrameReader::default();
                 while let Ok((_, bytes)) = queue.try_recv() { reader.push(&bytes); }
                 let msg = std::iter::from_fn(|| reader.next_frame().unwrap())
@@ -8642,20 +8642,25 @@ mod tests {
                 let mut r = crate::wire::Reader::new(&msg.body);
                 let _source = r.uint().unwrap();
                 let _origin = r.finite_vec3().unwrap();
-                r.byte().unwrap()
+                i32::from(r.byte().unwrap() >> 3 & 7)
             };
 
             instance.damage_player(0, 1, weapon, PlayerHit {
                 origin: [0.; 3], impact: [0., 1.5, 5.], part: TargetPart::Head, amount: 20., rewind: 0, melee: false, hard_headed: true,
             });
-            let gsk_flag = hit_flag_nibble(&mut queues[0]);
-            assert_eq!((gsk_flag >> 3) & 0x3, 1, "Hard Hat headshot sends non-critical 1 << 3 hitmarker");
+            assert_eq!(combat_source(&mut queues[0]), COMBAT_SOURCE_WEAPON, "headshot on a Hard Hat");
 
             instance.damage_player(0, 2, weapon, PlayerHit {
                 origin: [0.; 3], impact: [0., 1.5, 5.], part: TargetPart::Head, amount: 28., rewind: 0, melee: false, hard_headed: false,
             });
-            let normal_flag = hit_flag_nibble(&mut queues[0]);
-            assert_eq!((normal_flag >> 3) & 0x3, 2, "normal headshot sends critical 2 << 3 hitmarker");
+            assert_eq!(combat_source(&mut queues[0]), COMBAT_SOURCE_WEAPON, "headshot");
+
+            for (melee, expected) in [(false, COMBAT_SOURCE_WEAPON), (true, COMBAT_SOURCE_MELEE)] {
+                instance.damage_player(0, 2, weapon, PlayerHit {
+                    origin: [0.; 3], impact: [0., 1., 5.], part: TargetPart::Body, amount: 5., rewind: 0, melee, hard_headed: false,
+                });
+                assert_eq!(combat_source(&mut queues[0]), expected, "body hit, melee {melee}");
+            }
         }
     }
 
