@@ -1083,7 +1083,7 @@ impl Member {
                 Ok(request) => {
                     // It counts even when its owner has just died: their graph has already let go of the device.
                     let player = &mut self.gameplay.as_mut()?.player;
-                    let frames = player.abilities.recall_deployment(self.build, &mut player.inventory, request, &self.ids, server_clock);
+                    let frames = player.abilities.recall_deployment(self.build, &mut player.inventory, request, &mut self.ids, server_clock);
                     self.log.event("ability-recall", json!({"conn": self.conn, "instance": request.instance.to_guid(), "node": request.node,
                         "accepted": frames.is_some()}));
                     frames.map(|frames| ("deployment-recalled", frames))

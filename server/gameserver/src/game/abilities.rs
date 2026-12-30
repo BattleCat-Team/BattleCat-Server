@@ -172,6 +172,8 @@ pub struct Abilities {
     /// The Rev Meter's signature-weapon rate-of-fire bonus when the last skill request arrived.
     pub(super) rev_rpm: f32,
     pub(super) deployment: Option<Deployment>,
+    /// Recalled devices that are breaking apart, and when they are removed.
+    leaving: Vec<(Deployment, u64)>,
     /// Where a standing Spiderbot is running.
     bot_route: BotRoute,
     /// Whose device this player's client believes it is (a connection), and the change it still awaits.
@@ -285,7 +287,7 @@ impl Abilities {
     }
 
     pub fn new(refill: Option<Refill>) -> Self {
-        Self { refill, ultimate_charge: 0, charge_rules: None, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
+        Self { refill, ultimate_charge: 0, charge_rules: None, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None, leaving: Vec::new(),
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, pending_shock_punch: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, withheld: false, fabricator: false,
@@ -585,31 +587,50 @@ impl Abilities {
     /// deploy graph, removes the device and starts the owner's cooldown itself.
     pub(super) fn cancel_hijacked_ads(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Option<Vec<u8>> {
         let deployment = self.deployment.filter(|d| d.kill_on_hijack())?;
-        Some(self.cancel_deployment(deployment, deployment.refill_delay(self.refill), build, inventory, ids, now))
+        Some(self.cancel_deployment(deployment, deployment.refill_delay(self.refill), deployment.cooldown_script(), build, inventory, ids, now))
     }
 
     /// Holding the ability button takes the device back: the owner's graph finishes its `CancelSkill` node and then
     /// waits for the server to remove the device and start the cooldown.
-    pub(super) fn recall_deployment(&mut self, build: &Build, inventory: &mut Inventory, request: skills::NodeFinished, ids: &IdTable, now: u64)
-        -> Option<Vec<u8>> {
-        let deployment = self.deployment.filter(|d| d.recalled(request))?;
-        Some(self.cancel_deployment(deployment, deployment.recall_delay(self.refill), build, inventory, ids, now))
+    pub(super) fn recall_deployment(&mut self, build: &Build, inventory: &mut Inventory, request: skills::NodeFinished, ids: &mut IdTable, now: u64) -> Option<Vec<u8>> {
+        let mut deployment = self.deployment.filter(|d| d.recalled(request))?;
+        let cooldown = deployment.recall_delay(self.refill);
+        // Its graph ends before it starts a cooldown of its own.
+        let script = Some(deployment.equip_script());
+        if !deployment.linked() || !deployment.breaks_apart() { return Some(self.cancel_deployment(deployment, cooldown, script, build, inventory, ids, now)); }
+        self.deployment = None;
+        deployment.cancel(now);
+        let mut frames = deployment.break_apart(build, inventory.instance(), ids);
+        frames.extend(self.start_ability_cooldown(cooldown, script, build, inventory, ids, now));
+        self.shown.push(Shown::DeploymentBroken(deployment));
+        self.leaving.push((deployment, now + deployment.break_ms()));
+        Some(frames)
     }
 
-    fn cancel_deployment(&mut self, mut deployment: Deployment, cooldown: u64, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64)
+    fn cancel_deployment(&mut self, mut deployment: Deployment, cooldown: u64, cooldown_script: Option<Id>, build: &Build, inventory: &mut Inventory,
+        ids: &IdTable, now: u64)
         -> Vec<u8> {
         self.deployment = None;
         deployment.cancel(now);
+        let mut frames = self.take_away(deployment, build, ids);
+        frames.extend(self.start_ability_cooldown(cooldown, cooldown_script, build, inventory, ids, now));
+        frames
+    }
+
+    /// Ends a device's graph and removes it from every client.
+    fn take_away(&mut self, deployment: Deployment, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut frames = skills::stop(build, LOCAL_PLAYER, deployment.instance, ids);
         frames.extend(deployment.remove(build, LOCAL_PLAYER, ids));
+        self.shown.push(Shown::DeploymentRemoved(deployment));
+        frames
+    }
+
+    fn start_ability_cooldown(&mut self, cooldown: u64, script: Option<Id>, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
         if let Some((item, _)) = inventory.ability() {
             self.deployment_refill = Some((item, now + cooldown));
         }
-        if let Some(script) = deployment.cooldown_script() {
-            frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, cooldown as f32 / 1000., ids).unwrap_or_default());
-        }
-        self.shown.push(Shown::DeploymentRemoved(deployment));
-        frames
+        script.and_then(|script| SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, cooldown as f32 / 1000., ids))
+            .unwrap_or_default()
     }
 
     pub fn take_shown(&mut self) -> Vec<Shown> {
@@ -1590,6 +1611,7 @@ impl Abilities {
             frames.extend(deployment.remove(build, LOCAL_PLAYER, ids));
             self.shown.push(Shown::DeploymentRemoved(deployment));
         }
+        for (deployment, _) in std::mem::take(&mut self.leaving) { frames.extend(self.take_away(deployment, build, ids)); }
         let (wire_frames, wire_shown) = self.shock_wire.clear(build, ids);
         frames.extend(wire_frames);
         self.shown.extend(wire_shown);
@@ -1781,6 +1803,10 @@ impl Abilities {
                 frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, refill.charge, ids));
             }
             self.ultra_refill = None;
+        }
+        while let Some(index) = self.leaving.iter().position(|&(_, at)| server_clock >= at) {
+            let (deployment, _) = self.leaving.remove(index);
+            frames.extend(self.take_away(deployment, build, ids));
         }
         if let Some(deployment) = &mut self.deployment {
             if deployment.expired(server_clock) {
@@ -2348,12 +2374,12 @@ mod tests {
             assert_eq!(captured.opcode, build.events.skill_cancelled.unwrap());
             let recall = skills::NodeFinished { instance: device.instance, ..skills::NodeFinished::parse_cancel(&captured.body, LOCAL_PLAYER).unwrap() };
             assert_eq!(recall.node, 32133);
-            assert!(abilities.recall_deployment(build, &mut inventory, skills::NodeFinished { node: 1, ..recall }, &ids, 12_000).is_none());
-            assert!(!abilities.recall_deployment(build, &mut inventory, recall, &ids, 12_000).unwrap().is_empty());
+            assert!(abilities.recall_deployment(build, &mut inventory, skills::NodeFinished { node: 1, ..recall }, &mut ids, 12_000).is_none());
+            assert!(!abilities.recall_deployment(build, &mut inventory, recall, &mut ids, 12_000).unwrap().is_empty());
             assert!(abilities.deployment.is_none());
             assert_eq!(abilities.deployment_refill.unwrap().1, 12_000 + cooldown);
             assert!(matches!(abilities.shown.last(), Some(Shown::DeploymentRemoved(_))));
-            assert!(abilities.recall_deployment(build, &mut inventory, recall, &ids, 12_001).is_none());
+            assert!(abilities.recall_deployment(build, &mut inventory, recall, &mut ids, 12_001).is_none());
             abilities.tick(build, &mut inventory, &mut ids, 12_000 + cooldown, 12_000);
             assert!(abilities.ability_ready(build, &inventory, 12_000 + cooldown).is_some());
         }
