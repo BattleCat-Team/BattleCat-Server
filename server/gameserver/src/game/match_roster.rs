@@ -22,6 +22,8 @@ pub struct Entry {
     pub respawn_restricted: Option<bool>,
     /// Round-trip latency in milliseconds (record +416, mask `0x100_0000`, read by `PlayerProfile:GetGameServerPing`).
     pub ping: u32,
+    /// Whether the player uses a gamepad (record +408, mask `0x8_0000`, read by `PlayerProfile:GetPlatformIsInputGamepad`).
+    pub gamepad: bool,
 }
 
 /// A player's match totals; the client assigns them rather than adding them (S3 263bcd0).
@@ -78,7 +80,7 @@ pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> V
     // 0x100_0000 the game server ping (record +416, `PlayerProfile:GetGameServerPing`).
     // Fields follow the native serializer's order (S3 `266ca10`).
     w.u64(0x201f | if entry.respawn_restricted.is_some() { 0x20 } else { 0 } | if assists > 0 { 0x100 } else { 0 }
-        | if stats { 0x4_0000 } else { 0 } | if entry.ping > 0 { 0x100_0000 } else { 0 });
+        | if stats { 0x4_0000 } else { 0 } | if entry.gamepad { 0x8_0000 } else { 0 } | if entry.ping > 0 { 0x100_0000 } else { 0 });
     w.id(entry.entity);
     LocText { guid: LITERAL_NAME, text: &entry.name, line_version: 0 }.write(&mut w);
     w.int(0); // Present, rather than the constructor's Missing state (3).
@@ -99,6 +101,7 @@ pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> V
             w.float(value as f32);
         }
     }
+    if entry.gamepad { w.boolean(true); }
     if entry.ping > 0 { w.uint(entry.ping); }
     w.into_message(build.events.match_player)
 }
@@ -142,6 +145,7 @@ fn diff_message(build: &Build, old: &Entry, entry: &Entry, ids: &IdTable) -> Vec
     let respawn_changed = old.respawn_restricted != entry.respawn_restricted && entry.respawn_restricted.is_some();
     let assists_changed = old.stats.assists != entry.stats.assists;
     let equip_changed = old.equipment_needs_respawn != entry.equipment_needs_respawn;
+    let gamepad_changed = old.gamepad != entry.gamepad;
     let ping_changed = old.ping != entry.ping;
     let mask = if name_changed { 0x1 } else { 0 }
         | if team_changed { 0x4 } else { 0 }
@@ -150,6 +154,7 @@ fn diff_message(build: &Build, old: &Entry, entry: &Entry, ids: &IdTable) -> Vec
         | if assists_changed { 0x100 } else { 0 }
         | if equip_changed { 0x2000 } else { 0 }
         | if !changed_stats.is_empty() { 0x4_0000 } else { 0 }
+        | if gamepad_changed { 0x8_0000 } else { 0 }
         | if ping_changed { 0x100_0000 } else { 0 };
     if mask == 0 { return Vec::new(); }
     let mut w = Writer::with_ids(ids);
@@ -171,6 +176,7 @@ fn diff_message(build: &Build, old: &Entry, entry: &Entry, ids: &IdTable) -> Vec
             w.float(value as f32);
         }
     }
+    if gamepad_changed { w.boolean(entry.gamepad); }
     if ping_changed { w.uint(entry.ping); }
     w.into_message(build.events.match_player)
 }
@@ -205,7 +211,7 @@ mod tests {
     #[test]
     fn present_and_departed_players_match_both_native_codecs_and_validators() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
-            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true, respawn_restricted: None, ping: 0 };
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true, respawn_restricted: None, ping: 0, gamepad: false };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for (build, present, left) in [(season2(), fixture!("season2-match-player-present"), fixture!("season2-match-player-left")),
             (season3(), fixture!("season3-match-player-present"), fixture!("season3-match-player-left"))] {
@@ -234,7 +240,7 @@ mod tests {
             (Some(true), fixture!("season3-match-player-restricted-raw"))] {
             let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
                 name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true,
-                respawn_restricted: restricted, ping: 0 };
+                respawn_restricted: restricted, ping: 0, gamepad: false };
             let body = Message::parse(&message(season3(), &entry, false, &ids)).unwrap().body;
             // The mask, then the entity and name IDs as indices 1 and 2.
             assert_eq!(&body[2..4], [1, 2]);
@@ -249,7 +255,7 @@ mod tests {
     fn assists_follow_the_identity_in_both_builds() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
             name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats { assists: 3, ..Stats::default() },
-            equipment_needs_respawn: true, respawn_restricted: None, ping: 0 };
+            equipment_needs_respawn: true, respawn_restricted: None, ping: 0, gamepad: false };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for (build, expected) in [(season2(), fixture!("season2-match-player-assists")), (season3(), fixture!("season3-match-player-assists"))] {
             assert_eq!(Message::parse(&message(build, &entry, false, &ids)).unwrap().body, expected);
@@ -259,7 +265,7 @@ mod tests {
     #[test]
     fn a_changed_score_follows_the_entry_in_both_builds() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
-            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true, respawn_restricted: None, ping: 0 };
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true, respawn_restricted: None, ping: 0, gamepad: false };
         let scored = Entry { stats: Stats { score: 1234, ..Stats::default() }, ..entry.clone() };
         for build in [season2(), season3()] {
             let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
@@ -281,7 +287,7 @@ mod tests {
     fn match_statistics_follow_the_identity_in_both_builds() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
             name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats { kills: 3, deaths: 1, damage: 287, damage_received: 100, ..Stats::default() },
-            equipment_needs_respawn: true, respawn_restricted: None, ping: 0 };
+            equipment_needs_respawn: true, respawn_restricted: None, ping: 0, gamepad: false };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for build in [season2(), season3()] {
             assert_eq!(Message::parse(&message(build, &entry, false, &ids)).unwrap().body, fixture!("match-player-stats-raw"));
@@ -292,7 +298,7 @@ mod tests {
     fn ping_uses_bit_24_in_full_and_diff_messages() {
         let base = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
             name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(),
-            equipment_needs_respawn: true, respawn_restricted: None, ping: 0 };
+            equipment_needs_respawn: true, respawn_restricted: None, ping: 0, gamepad: false };
         let with_ping = Entry { ping: 42, ..base.clone() };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         let diff = Message::parse(&diff_message(season3(), &base, &with_ping, &ids)).unwrap();
@@ -305,6 +311,27 @@ mod tests {
         let full = Message::parse(&message(season3(), &with_ping, false, &ids)).unwrap();
         let mut reader = crate::wire::Reader::new(&full.body);
         assert_eq!(reader.u64().unwrap() & 0x100_0000, 0x100_0000);
+        assert_eq!(*full.body.last().unwrap(), 42);
+    }
+
+    #[test]
+    fn a_changed_input_device_goes_out_both_ways() {
+        let mouse = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(),
+            equipment_needs_respawn: true, respawn_restricted: None, ping: 42, gamepad: false };
+        let gamepad = Entry { gamepad: true, ..mouse.clone() };
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
+        for (old, new) in [(&mouse, &gamepad), (&gamepad, &mouse)] {
+            let diff = Message::parse(&diff_message(season3(), old, new, &ids)).unwrap();
+            let mut reader = crate::wire::Reader::new(&diff.body);
+            assert_eq!(reader.u64().unwrap(), 0x8_0000);
+            assert_eq!(reader.uint().unwrap(), ids.index(LOCAL_PLAYER).unwrap());
+            assert_eq!(reader.boolean().unwrap(), new.gamepad);
+            assert!(reader.finish().is_ok());
+        }
+        // In a full record it comes before the ping.
+        let full = Message::parse(&message(season3(), &gamepad, false, &ids)).unwrap();
+        assert_eq!(crate::wire::Reader::new(&full.body).u64().unwrap() & 0x108_0000, 0x108_0000);
         assert_eq!(*full.body.last().unwrap(), 42);
     }
 }

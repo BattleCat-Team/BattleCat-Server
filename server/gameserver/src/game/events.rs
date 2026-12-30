@@ -231,6 +231,14 @@ pub fn ready_to_join(body: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether the client's active input device is a gamepad.
+pub fn uses_gamepad(body: &[u8]) -> anyhow::Result<bool> {
+    let mut r = Reader::new(body);
+    let gamepad = r.boolean()?;
+    r.finish()?;
+    Ok(gamepad)
+}
+
 /// The owner finished a native teleport, independently of the PvP initial-spawn state.
 pub fn teleport_finished(body: &[u8]) -> anyhow::Result<()> {
     let mut r = Reader::new(body);

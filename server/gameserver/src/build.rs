@@ -39,6 +39,8 @@ pub struct Events {
     pub booster_activate: Option<u16>,
     pub booster_consumed: Option<u16>,
     pub booster_status: Option<u16>,
+    /// The client's active device, when it enters a world or spawns and, with our client, when it changes (S3 1ae64c0 sends it).
+    pub input_device: Option<u16>,
     pub map_vote: u16,
     pub map_ballot: u16,
     pub map_vote_winner: Option<u16>,

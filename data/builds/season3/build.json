@@ -120,6 +120,7 @@
     "boosterActivate": 520,
     "boosterConsumed": 521,
     "boosterStatus": 531,
+    "inputDevice": 527,
     "spawnResult": 39,
     "createNpc": 27,
     "npcMotionPlan": 28,

@@ -43,7 +43,7 @@ impl Instance {
         let waiting = self.members[index].member.gameplay.as_ref().is_some_and(|gameplay| !gameplay.placed());
         if waiting { self.set_objective_spawn(index); }
         let member = &mut self.members[index].member;
-        let was_ready = member.ready;
+        let (was_ready, had_gamepad) = (member.ready, member.gamepad);
         let mut relayed = None;
         let mut reply = match input {
             Input::Lobby { snapshot, .. } => {
@@ -86,7 +86,8 @@ impl Instance {
         self.resolve_actions(index);
         self.resolve_member_shock_wires(index);
         self.show(index);
-        if entered { self.sync_teams(); self.sync_match_roster(false); }
+        if entered { self.sync_teams(); }
+        if entered || self.members[index].member.gamepad != had_gamepad { self.sync_match_roster(false); }
     }
 
     fn join(&mut self, mut member: Member, outgoing: Sender<Outgoing>) -> anyhow::Result<Vec<u8>> {

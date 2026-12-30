@@ -187,6 +187,8 @@ pub struct Member {
     /// Last ping (ms) published to the match scoreboard, throttled so 1 ms RTT jitter does not flood roster diffs.
     reported_ping: u32,
     ping_reported_at: Option<Instant>,
+    /// The player's active input device is a gamepad.
+    gamepad: bool,
     /// Set once the client signals reliable-stream input mode (via BCZ4), suppressing redundant `inputReceipt` frames.
     no_receipts: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the client takes other players' movement in packets (`netcode`).
@@ -323,7 +325,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), relay_budget: plausibility::RelayBudget::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
+            latency: Arc::default(), reported_ping: 0, ping_reported_at: None, gamepad: false, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), relay_budget: plausibility::RelayBudget::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -1017,6 +1019,15 @@ impl Member {
         } else if Some(opcode) == events.join_in_progress && self.gameplay.is_some() {
             match events::ready_to_join(&event.message.body) {
                 Ok(()) => { self.on_ready_to_join(); None }
+                Err(error) => self.rejected(event, error),
+            }
+        } else if Some(opcode) == events.input_device {
+            match events::uses_gamepad(&event.message.body) {
+                Ok(gamepad) => {
+                    self.gamepad = gamepad;
+                    self.log.event("input-device", json!({"conn": self.conn, "gamepad": gamepad}));
+                    None
+                }
                 Err(error) => self.rejected(event, error),
             }
         } else if opcode == events.request_matchmaking_token {
