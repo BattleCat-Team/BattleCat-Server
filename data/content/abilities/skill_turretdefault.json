@@ -14,6 +14,7 @@
     "alignLandingToSurface": true,
     "lifetimeMs": null,
     "cooldownMs": 40000,
+    "recall": { "node": 25336 },
     "maxFlightMs": 10000,
     "spawnHeight": -0.18,
     "maxHealth": 250,

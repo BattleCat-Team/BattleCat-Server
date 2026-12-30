@@ -1,6 +1,6 @@
 //! What a hit does: the victim's wound, and the shooter's feedback, score, XP and statistics.
 use super::*;
-use super::super::{abilities::ChargeEvent, badges, damage_feedback, player::Attacker, progression};
+use super::super::{abilities::{ChargeEvent, FieldEnd}, badges, damage_feedback, player::Attacker, progression};
 use super::super::score_feedback::{Kind, ObjectiveBonus};
 
 struct Wound {
@@ -283,7 +283,7 @@ impl Instance {
         if killed {
             player.revved_kills = 0;
             frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
-            frames.extend(player.abilities.end_ability_field(member.build, &mut player.inventory, &member.ids, now));
+            frames.extend(player.abilities.finish_ability_field(member.build, &mut player.inventory, &member.ids, now, FieldEnd::Heard));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
             frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, 0));
         }

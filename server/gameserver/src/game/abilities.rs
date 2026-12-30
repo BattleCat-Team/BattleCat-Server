@@ -12,6 +12,8 @@ use crate::game::world::LOCAL_PLAYER;
 use crate::wire::{Id, IdTable};
 
 const MAX_ACTIVE_GRENADES: usize = 16;
+/// How long a graph that has to clean up after itself gets before the server stops it.
+pub(super) const FIELD_CLEANUP_MS: u64 = 500;
 /// After a timed ultimate ends, its object waits at most this long for the client's weapon change.
 const OBJECT_REMOVAL_DELAY_MS: u64 = 1000;
 /// The impact graph must exist on the client before its node can receive a pulse.
@@ -145,6 +147,26 @@ pub(super) struct ShockVictim {
 #[derive(Debug, Default, Clone, Copy)]
 struct TransientClock(u64);
 
+/// Why an ability field ends, which decides how its graph is stopped (`Field::cleanup_action`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum FieldEnd {
+    /// The user's graph reported its end: it has cleaned up.
+    Reported,
+    /// The graph hears of this end itself (its time is up, its user died).
+    Heard,
+    /// Only the server knows.
+    Forced,
+}
+
+/// An ended field's graph that is still cleaning up in its user's client, and the status that made it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FieldCleanup {
+    instance: Id,
+    script: Id,
+    status: Option<(Id, Id)>,
+    until: u64,
+}
+
 impl PartialEq for TransientClock {
     fn eq(&self, _: &Self) -> bool { true }
 }
@@ -183,6 +205,14 @@ pub struct Abilities {
     pub(super) field: Option<Field>,
     /// The running ability whose deployment its user's client starts, such as a held shield.
     pub(super) ability_field: Option<Field>,
+    /// The rule instance `ability_field`'s cleanup status gets.
+    cleanup_rule: Id,
+    field_cleanup: Option<FieldCleanup>,
+    /// The client's graph reported its cooldown, the last thing it does after cleaning up.
+    field_cleaned: bool,
+    /// The newest throw that was not accepted, for the log: its item and sequence.
+    refused_throw: Option<(Id, u32)>,
+    refused_throw_logged: Option<u32>,
     pending_shock_punch: Option<(Id, Id, content::ShockPunch)>,
     pub(super) status: Option<UserStatus>,
     /// An ended ultimate whose skill object goes with the client's next weapon change.
@@ -240,7 +270,7 @@ impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
         Self { refill, ultimate_charge: 0, charge_rules: None, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
-            equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, pending_shock_punch: None, status: None, object_removal: None,
+            equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, cleanup_rule: Id::NULL, field_cleanup: None, field_cleaned: false, refused_throw: None, refused_throw_logged: None, pending_shock_punch: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, withheld: false, fabricator: false,
             flash_shield: None, flash_shield_position: [0.; 3], flash_shield_flashes: Vec::new(),
             shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new() }
@@ -568,6 +598,11 @@ impl Abilities {
         std::mem::take(&mut self.shown)
     }
 
+    /// Tells the other players the device's health again.
+    pub(super) fn show_deployment_health(&mut self) {
+        if let Some(deployment) = self.deployment.filter(Deployment::linked) { self.shown.push(Shown::DeploymentHealth(deployment)); }
+    }
+
     pub fn damage_deployment(&mut self, damage: f32, now: u64) -> bool {
         let deployment = self.deployment.as_mut().expect("validated deployment hit");
         let destroyed = deployment.damage(damage, now);
@@ -795,6 +830,10 @@ impl Abilities {
             }
             // The original receiver acknowledges this predicted instance without starting it again.
             frames.extend(field.start(LOCAL_PLAYER, request.instance, ids, build));
+            if let Some(action) = field.cleanup_action() {
+                self.cleanup_rule = inventory.instance();
+                frames.extend(events::announce(build, ids, &[action, self.cleanup_rule]));
+            }
             self.shown.push(Shown::Field(field));
             if field.cooldown_ms().is_some() {
                 self.ability_field = Some(field);
@@ -865,9 +904,9 @@ impl Abilities {
         }
         // An accepted device use gets no reply: announcing its trajectory instance would make the
         // throw, which names that instance as its first object, look like a reused ID.
-        if let Some((_, Mechanic::DeployedNpc(npc))) = granted_item(build, inventory)
-            && (request.scripts[0] == npc.equip_script
-                || (npc.trajectory_graph && request.arguments.iter().any(|arg| arg.type_name == "SkillScriptDeployInfoDataType")))
+        // Every gadget's flight graph has the same argument type, so the item it names tells whose it is.
+        if let Some((device, Mechanic::DeployedNpc(npc))) = granted_item(build, inventory)
+            && (request.scripts[0] == npc.equip_script || npc.trajectory_graph && request.deploys(device))
             && (self.deployment_refill.is_some() || self.locked(now))
         {
             let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
@@ -1305,7 +1344,11 @@ impl Abilities {
             if let Some(pulse) = field.finish_shock_punch() {
                 self.pending_shock_punch = Some((field.instance, field.item_type(), pulse));
             }
-            frames.extend(self.end_ability_field(build, inventory, ids, now));
+            frames.extend(self.finish_ability_field(build, inventory, ids, now, FieldEnd::Reported));
+        }
+        if self.field_cleanup.is_some_and(|cleanup| cooldowns.iter().any(|cooldown| cooldown.script == cleanup.script)) {
+            self.field_cleaned = true;
+            frames.extend(self.end_field_cleanup(build, ids));
         }
         let unreported = cooldowns.iter().find(|cooldown| cooldown.seconds == 0.);
         if let (Some(cooldown), Some((_, at))) = (unreported, self.deployment_refill)
@@ -1326,12 +1369,16 @@ impl Abilities {
     }
 
     pub fn end_ability_field(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        self.finish_ability_field(build, inventory, ids, now, FieldEnd::Forced)
+    }
+
+    pub(super) fn finish_ability_field(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64, end: FieldEnd) -> Vec<u8> {
         let Some(field) = self.ability_field.take() else { return Vec::new(); };
         let (item, _) = inventory.ability().expect("an ability field belongs to the granted ability");
         let cooldown = field.cooldown_ms().expect("an ability field has a cooldown");
         let cooldown = self.refill.map_or(cooldown, |refill| refill.ability_ms);
         self.deployment_refill = Some((item, now + cooldown));
-        let mut frames = self.stop_ability_field(field, build, ids);
+        let mut frames = self.stop_ability_field(field, build, ids, now, end);
         // Stopping the graph also stops its own StartCooldown node.
         frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), field.equip_script(), cooldown as f32 / 1000., ids).unwrap_or_default());
         frames
@@ -1520,8 +1567,35 @@ impl Abilities {
         now >= self.hijack_ready_at
     }
 
-    fn stop_ability_field(&mut self, field: Field, build: &Build, ids: &IdTable) -> Vec<u8> {
+    /// The user is about to leave this world: what a running graph changed outside it must not go with them.
+    pub(super) fn leave_world(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        if self.ability_field.and_then(Field::cleanup_action).is_none() { return Vec::new(); }
+        self.end_ability_field(build, inventory, ids, now)
+    }
+
+    /// Stops a graph that has had its time to clean up.
+    fn end_field_cleanup(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(cleanup) = self.field_cleanup.take() else { return Vec::new() };
+        let mut frames = cleanup.status.map_or_else(Vec::new, |(rule, action)|
+            events::talent_rule(build, LOCAL_PLAYER, rule, action, events::TalentRuleState::End, ids));
+        frames.extend(skills::stop(build, LOCAL_PLAYER, cleanup.instance, ids));
+        frames
+    }
+
+    fn stop_ability_field(&mut self, field: Field, build: &Build, ids: &IdTable, now: u64, end: FieldEnd) -> Vec<u8> {
         self.shown.push(Shown::FieldStopped { instance: field.instance });
+        // Eagle Vision raises a global audio parameter, which only its own graph lowers again. Stopped at once, or
+        // gone with its world, it would leave every later match sounding like Eagle Vision.
+        if let Some(action) = field.cleanup_action().filter(|_| end != FieldEnd::Reported) {
+            let mut frames = self.end_field_cleanup(build, ids);
+            let status = (end == FieldEnd::Forced).then_some((self.cleanup_rule, action));
+            if let Some((rule, action)) = status {
+                frames.extend(events::talent_rule(build, LOCAL_PLAYER, rule, action,
+                    events::TalentRuleState::Activate { remaining_ms: FIELD_CLEANUP_MS }, ids));
+            }
+            self.field_cleanup = Some(FieldCleanup { instance: field.instance, script: field.equip_script(), status, until: now + FIELD_CLEANUP_MS });
+            return frames;
+        }
         let mut frames = field.stop(LOCAL_PLAYER, ids, build);
         if field.holds_shield() { frames.extend(skills::shield_lowered(build, LOCAL_PLAYER, ids)); }
         frames
@@ -1532,7 +1606,7 @@ impl Abilities {
         self.flash_shield_flashes.clear();
         let mut frames = self.stop_ultimate(build, ids);
         if let Some(field) = self.ability_field.take() {
-            frames.extend(self.stop_ability_field(field, build, ids));
+            frames.extend(self.stop_ability_field(field, build, ids, self.last_clock.0, FieldEnd::Forced));
         }
         frames.extend(self.end_status(build, ids, 0));
         for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some()) {
@@ -1688,6 +1762,7 @@ impl Abilities {
         }
         let wire_ready = self.shock_wire.tick(server_clock, self.refill);
         let mut frames = field_ready;
+        if self.field_cleanup.is_some_and(|cleanup| server_clock >= cleanup.until) { frames.extend(self.end_field_cleanup(build, ids)); }
         if self.object_removal.is_some_and(|(_, at)| server_clock >= at) {
             frames.extend(self.remove_object(build, ids));
         }
@@ -1700,7 +1775,7 @@ impl Abilities {
             frames.extend(self.end_field(field, build, inventory, ids, server_clock));
         }
         if self.ability_field.is_some_and(|field| field.expired(server_clock)) {
-            frames.extend(self.end_ability_field(build, inventory, ids, server_clock));
+            frames.extend(self.finish_ability_field(build, inventory, ids, server_clock, FieldEnd::Heard));
         }
         if self.flash_shield.is_some_and(|shield| shield.expired(server_clock)) {
             frames.extend(self.end_flash_shield(build, inventory, ids, Some(server_clock)));
@@ -1898,6 +1973,20 @@ impl Abilities {
         }
     }
 
+    /// Keeps a throw that never becomes a projectile for the log. Clients send each one several times.
+    fn refuse_throw(&mut self, request: &ThrowRequest) {
+        if self.refused_throw_logged == Some(request.echo.sequence) { return; }
+        self.refused_throw_logged = Some(request.echo.sequence);
+        self.refused_throw = Some((request.item, request.echo.sequence));
+    }
+
+    /// Whether an ended field's graph still has to undo what it changed in the user's client.
+    pub(super) fn cleaning_up(&self) -> bool { self.field_cleanup.is_some() }
+
+    pub(super) fn take_field_cleaned(&mut self) -> bool { std::mem::take(&mut self.field_cleaned) }
+
+    pub(super) fn take_refused_throw(&mut self) -> Option<(Id, u32)> { self.refused_throw.take() }
+
     /// Accepts each new throw of an owned deployable ability or grenade and confirms it.
     /// `input_clock` is the client's raw batch clock (same domain as `request.input_clock`);
     /// `clock` is the server's monotonic confirmation clock for wire echoes.
@@ -1910,11 +1999,12 @@ impl Abilities {
         for request in throws {
             if self.thrown.is_some_and(|newest| request.echo.sequence <= newest)
                 || request.object_ids.iter().any(|&id| id != Id::NULL && ids.index(id).is_some()) {
+                if self.thrown.is_none_or(|newest| request.echo.sequence > newest) { self.refuse_throw(request); }
                 continue;
             }
             let ability = granted_ability(build, inventory, request);
             if let Some((weapon, Mechanic::DeployedNpc(npc))) = ability {
-                if !Deployment::matches(request, &npc) { continue; }
+                if !Deployment::matches(request, &npc) { self.refuse_throw(request); continue; }
                 self.thrown = Some(request.echo.sequence);
                 if self.deployment_refill.is_some() || self.locked(server_clock) { continue; }
                 let instance = inventory.instance();
@@ -1963,7 +2053,7 @@ impl Abilities {
                 ));
                 frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), wire.equip_script, cooldown as f32 / 1000., ids).unwrap_or_default());
             } else if let Some((weapon, Mechanic::ThrownScript(thrown))) = ability {
-                if !Grenade::matches_ability(request, &thrown) { continue; }
+                if !Grenade::matches_ability(request, &thrown) { self.refuse_throw(request); continue; }
                 if thrown.direct_damage.is_some() {
                     let norm: f32 = request.direction.iter().map(|v| v * v).sum();
                     if skills::ballistic::distance(request.origin, position) > 4. || !(0.98..=1.02).contains(&norm) { continue; }
@@ -2000,6 +2090,7 @@ impl Abilities {
                 self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms)
                     .or_else(|| self.fabricator.then_some(server_clock + crate::game::talents::FABRICATOR_REFILL_MS));
             } else {
+                self.refuse_throw(request);
                 continue;
             }
             frames.extend(events::announce(build, ids, &request.echo.ids()));
@@ -2312,6 +2403,72 @@ mod tests {
         assert!(!abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 21_000 + delay,
             request.input_clock as u64, request.origin).is_empty());
         assert!(abilities.deployment.unwrap().taken_by().is_none());
+    }
+
+    #[test]
+    fn a_device_on_cooldown_stops_its_own_throws_but_not_a_grenade() {
+        let build = season3();
+        let faction = content::get().faction(5).unwrap();
+        let (mut inventory, mut ids) = (Inventory::default(), IdTable::default());
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut ids);
+        let mut abilities = Abilities::new(None);
+        abilities.deployment_refill = Some((inventory.ability().unwrap().0, 40_000));
+        // A client's flight graph of a frag, as captured.
+        let frag = StartRequest::parse(&Message::parse(&fixture!("season3-frag-skill-start")).unwrap().body, LOCAL_PLAYER).unwrap();
+        assert!(frag.deploys(content::items::FRAG) && !frag.deploys(faction.abilities[0]));
+        // An answer would announce the graph's instance, and the throw that names it would then look repeated.
+        assert!(abilities.on_skill_start(build, &mut inventory, &frag, &mut ids, 1000, [0.; 3]).is_none());
+        let mut turret = frag;
+        turret.arguments[0].text = turret.arguments[0].text.replace(&content::items::FRAG.to_guid(), &faction.abilities[0].to_guid());
+        let stopped = abilities.on_skill_start(build, &mut inventory, &turret, &mut ids, 1000, [0.; 3]).unwrap();
+        assert!(opcodes(&stopped).contains(&build.events.skill_stop));
+    }
+
+    #[test]
+    fn eagle_vision_cleans_up_in_its_users_client_before_its_graph_is_stopped() {
+        let build = season3();
+        let eagle_vision = Id::from_guid("D678526962E956370002E13FA9E01A0D").unwrap();
+        let Some(Mechanic::DeployedField(field)) = content::get().ability(eagle_vision).unwrap().mechanic else { panic!("Eagle Vision") };
+        let (stop, status) = (build.events.skill_stop, build.events.talent_rule.unwrap());
+        for (end, told) in [(FieldEnd::Forced, true), (FieldEnd::Heard, false)] {
+            let (mut inventory, mut ids) = (Inventory::default(), IdTable::default());
+            ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            inventory.grant_skills(build, LOCAL_PLAYER, eagle_vision, content::get().faction(9).unwrap().ultimate, &mut ids);
+            let mut abilities = Abilities::new(None);
+            assert!(abilities.leave_world(build, &mut inventory, &ids, 0).is_empty(), "nothing runs");
+            let request = StartRequest { actor: LOCAL_PLAYER, scripts: [field.deploy_script, field.equip_script, field.equip_script],
+                instance: Id { high: 1, low: 42 }, arguments: Vec::new(), flags: field.flags, reused_instance: false };
+            abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap();
+            let ended = if told { abilities.leave_world(build, &mut inventory, &ids, 1000) }
+                else { abilities.finish_ability_field(build, &mut inventory, &ids, 1000, end) };
+            assert_eq!(opcodes(&ended).contains(&status), told);
+            assert!(!opcodes(&ended).contains(&stop), "a stopped graph would not lower its audio parameter");
+            assert!(!opcodes(&abilities.tick(build, &mut inventory, &mut ids, 1499, 1499)).contains(&stop));
+            let stopped = opcodes(&abilities.tick(build, &mut inventory, &mut ids, 1500, 1500));
+            assert!(stopped.contains(&stop) && stopped.contains(&status) == told);
+            assert!(!opcodes(&abilities.tick(build, &mut inventory, &mut ids, 1600, 1600)).contains(&stop), "it stops once");
+        }
+    }
+
+    #[test]
+    fn a_recalled_turret_goes_and_starts_its_cooldown() {
+        let build = season3();
+        let request = crate::game::input::decode(build, &Message::parse(&fixture!("season3-turret-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let faction = content::get().faction(5).unwrap();
+        let mut inventory = Inventory::starting_at(request.item.low);
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut ids);
+        let mut abilities = Abilities::new(None);
+        abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
+        abilities.tick(build, &mut inventory, &mut ids, 10_000, 0);
+        abilities.tick(build, &mut inventory, &mut ids, 10_001, 0);
+        let recall = skills::NodeFinished { instance: abilities.deployment.unwrap().instance, node: 25336 };
+        let frames = abilities.recall_deployment(build, &mut inventory, recall, &ids, 12_000).unwrap();
+        assert!(opcodes(&frames).contains(&build.events.skill_stop) && opcodes(&frames).contains(&build.events.agent_actions));
+        assert!(abilities.deployment.is_none());
+        assert_eq!(abilities.deployment_refill.unwrap().1, 52_000);
     }
 
     #[test]

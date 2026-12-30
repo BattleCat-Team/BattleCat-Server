@@ -233,8 +233,9 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
         // A Practice session whose time is up returns to the menu, as a leave request would.
         let (proxy, profile, log, mut phases) = (server.proxy.clone(), profile.clone(), log.clone(), phases.clone());
         tasks.spawn(async move {
-            if phases.wait_for(|phase| *phase == "ended").await.is_ok()
-                && let Err(error) = proxy.return_to_menu(&profile).await {
+            if phases.wait_for(|phase| *phase == "ended").await.is_err() { return; }
+            tokio::time::sleep(crate::game::FIELD_CLEANUP).await;
+            if let Err(error) = proxy.return_to_menu(&profile).await {
                 log.event("practice-menu-return-failed", json!({"conn": conn, "reason": format!("{error:#}")}));
             }
         });
@@ -400,7 +401,24 @@ async fn refresh_token(proxy: crate::proxy::Proxy, game_session: String, token: 
 async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>, instance: Sender<instance::Input>,
     server: Arc<Server>, game_session: String, world: WorldKind, departing: Option<tokio::sync::watch::Sender<bool>>) {
     let conn = connection.conn();
-    while let Some(input) = inputs.recv().await {
+    // A leave request waits until the player's client is done with what must not go along; its input still counts.
+    let mut leaving: Option<(ClientEvent, i32, tokio::sync::oneshot::Receiver<()>)> = None;
+    loop {
+        let input = tokio::select! {
+            input = inputs.recv() => input,
+            _ = async { (&mut leaving.as_mut().expect("a waiting leave request").2).await }, if leaving.is_some() => {
+                let (event, reason, _) = leaving.take().expect("a waiting leave request");
+                match leave_match(&connection, reason, &server.proxy, &game_session, world).await {
+                    Ok(reason) => connection.menu_return_requested(reason),
+                    Err(error) => connection.refused(&event, error),
+                }
+                continue;
+            }
+        };
+        let Some(input) = input else {
+            if let Some((_, reason, _)) = leaving { let _ = leave_match(&connection, reason, &server.proxy, &game_session, world).await; }
+            return;
+        };
         let forward = match input {
             Input::Client(event) => {
                 if let Some(request) = connection.leave_match_request(&event) {
@@ -411,8 +429,12 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
                         if instance.send(instance::Input::Depart { conn }).await.is_err() { return; }
                         continue;
                     }
-                    match leave_match(&connection, request, &server.proxy, &game_session, world).await {
-                        Ok(reason) => connection.menu_return_requested(reason),
+                    match request {
+                        Ok(reason) => {
+                            let (cleaned, wait) = tokio::sync::oneshot::channel();
+                            if instance.send(instance::Input::Leave { conn, cleaned }).await.is_err() { return; }
+                            leaving = Some((event, reason, wait));
+                        }
                         Err(error) => connection.refused(&event, error),
                     }
                     None
@@ -481,9 +503,8 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
     }
 }
 
-async fn leave_match(connection: &Connection, request: anyhow::Result<i32>, proxy: &crate::proxy::Proxy,
+async fn leave_match(connection: &Connection, reason: i32, proxy: &crate::proxy::Proxy,
     game_session: &str, world: WorldKind) -> anyhow::Result<i32> {
-    let reason = request?;
     if world == WorldKind::Match && reason == 3 {
         proxy.return_with_party(game_session, connection.profile()).await?;
     } else {
@@ -829,7 +850,7 @@ mod tests {
                 write.write_all(b"ok {\"games\":1,\"channel\":11}\n").await.unwrap();
                 line
             });
-            let reason = leave_match(&connection, connection.leave_match_request(&event).unwrap(),
+            let reason = leave_match(&connection, connection.leave_match_request(&event).unwrap().unwrap(),
                 &proxy, PROFILE, world).await.unwrap();
             assert_eq!(reason, 3);
             let expected = if world == WorldKind::Match { format!("menu-party {PROFILE} {PROFILE}\n") }

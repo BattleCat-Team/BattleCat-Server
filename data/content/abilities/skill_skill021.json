@@ -12,6 +12,7 @@
     "deployScript": "D678526962E98FC20002FC088C480FCF",
     "flags": 10,
     "durationMs": 25000,
-    "cooldownMs": 30000
+    "cooldownMs": 30000,
+    "cleanupAction": "5C421F5C60ED5CC7000C6396C564AC84"
   }
 }
