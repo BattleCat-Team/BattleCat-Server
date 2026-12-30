@@ -87,8 +87,9 @@ pub struct Latency {
 }
 
 impl Latency {
+    /// At least 1 ms: a zero stands for no sample yet, and on the scoreboard for a bot.
     pub fn sample(&self, rtt: Duration) {
-        self.rtt.store(rtt.as_millis() as u64, Ordering::Relaxed);
+        self.rtt.store((rtt.as_millis() as u64).max(1), Ordering::Relaxed);
     }
 
     pub fn rtt(&self) -> u64 {

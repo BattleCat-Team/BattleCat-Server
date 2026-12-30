@@ -787,16 +787,16 @@ impl Instance {
             let respawn_restricted = seat.member.match_plan().filter(|plan| plan.rules.one_life())
                 .map(|_| gameplay.is_some_and(|gameplay| gameplay.dead() || gameplay.waiting_for_round()));
             (seat.member.conn(), seat.slot, seat.member.admission.player.clone(), seat.member.team, seat.member.stats,
-                gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted, ping)
+                gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted, ping, seat.member.gamepad)
         }).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
             if !member.ready || member.gameplay.is_none() { continue; }
             let entries = roster.iter()
-                .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted, ping)| super::match_roster::Entry {
+                .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted, ping, gamepad)| super::match_roster::Entry {
                     entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
                     profile: player.profile.clone(), name: player.name.clone(), team: *team, stats: *stats,
-                    equipment_needs_respawn: *equipment_needs_respawn, respawn_restricted: *respawn_restricted, ping: *ping,
+                    equipment_needs_respawn: *equipment_needs_respawn, respawn_restricted: *respawn_restricted, ping: *ping, gamepad: *gamepad,
                 }).collect();
             let frames = super::match_roster::sync(member.build, entries, &mut member.match_roster, resend, &mut member.ids);
             if !frames.is_empty() { seat.send(("match-roster", frames), &self.log); }
@@ -5791,6 +5791,19 @@ mod tests {
                 assert_eq!(r.uint().unwrap(), instance.members[index].member.ids.index(entity_id).unwrap());
                 assert_eq!(r.int().unwrap(), team::native(Some(team::Team::Alpha)));
                 r.finish().unwrap();
+            }
+            if let Some(opcode) = build.events.input_device {
+                for gamepad in [true, false] {
+                    for queue in &mut queues { packets(queue, build.events.match_player); }
+                    let frame = crate::wire::message(opcode, &[gamepad.into()]);
+                    let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
+                    instance.handle(Input::Client { conn: 2, event });
+                    for queue in &mut queues {
+                        let sent = packets(queue, build.events.match_player);
+                        assert_eq!(sent.len(), 1, "everyone hears of the new device at once");
+                        assert_eq!(Reader::new(&sent[0].body).u64().unwrap(), 0x8_0000);
+                    }
+                }
             }
             instance.members.remove(1); instance.forget(2, None);
             let departed = packets(&mut queues[0], build.events.match_player); assert_eq!(departed.len(), 1);
