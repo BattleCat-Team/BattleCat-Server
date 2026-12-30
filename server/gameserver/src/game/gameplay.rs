@@ -139,6 +139,7 @@ struct Moment {
 /// A weapon action's own ammunition report and the server's count it did not fit.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RefusedAmmo {
+    pub reload_state: u8,
     pub weapon: Id,
     pub reported: Vec<super::actions::AmmoOperation>,
     pub server: content::Ammo,
@@ -744,12 +745,17 @@ impl Gameplay {
     /// A client with fewer than zero rounds in its clip fires on without spending any and cannot reload, so
     /// without the correction all its shots stay without effect until it dies.
     fn refuse_ammo(&mut self, action: &super::actions::WeaponAction, server: content::Ammo, server_clock: u64) -> bool {
+        if self.player.inventory.is_sidearm(action.item) {
+            self.refused_ammo.push(RefusedAmmo { weapon: action.item_type, reload_state: action.reload_state,
+                reported: action.ammo_operations.clone().unwrap_or_default(), server });
+            return false;
+        }
         let Some(reported) = action.ammo_operations.as_ref().filter(|operations| !operations.is_empty()) else { return false };
-        if !self.player.alive() || self.player.inventory.is_sidearm(action.item) { return false; }
+        if !self.player.alive() { return false; }
         if action.reload_state == 0 && server.clip == 0 { self.conduct.unloaded_shot(); }
         if self.ammo_corrected_at.is_some_and(|at| server_clock < at + AMMO_CORRECTION_MS) { return false; }
         self.ammo_corrected_at = Some(server_clock);
-        self.refused_ammo.push(RefusedAmmo { weapon: action.item_type, reported: reported.clone(), server });
+        self.refused_ammo.push(RefusedAmmo { weapon: action.item_type, reload_state: action.reload_state, reported: reported.clone(), server });
         true
     }
 

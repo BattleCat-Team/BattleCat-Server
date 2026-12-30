@@ -189,6 +189,8 @@ pub struct Member {
     ping_reported_at: Option<Instant>,
     /// Set once the client signals reliable-stream input mode (via BCZ4), suppressing redundant `inputReceipt` frames.
     no_receipts: Arc<std::sync::atomic::AtomicBool>,
+    /// The ability state the log last showed.
+    logged_readiness: Option<abilities::Readiness>,
     /// Whether the client takes other players' movement in packets (`netcode`).
     packets: bool,
     /// Actions of this player that arrived after newer movement; they go with the next records other players get.
@@ -323,7 +325,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), relay_budget: plausibility::RelayBudget::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
+            latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), logged_readiness: None, packets: false, late_actions: Vec::new(), relay_budget: plausibility::RelayBudget::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -1081,8 +1083,10 @@ impl Member {
                 Ok(request) => {
                     // It counts even when its owner has just died: their graph has already let go of the device.
                     let player = &mut self.gameplay.as_mut()?.player;
-                    player.abilities.recall_deployment(self.build, &mut player.inventory, request, &self.ids, server_clock)
-                        .map(|frames| ("deployment-recalled", frames))
+                    let frames = player.abilities.recall_deployment(self.build, &mut player.inventory, request, &mut self.ids, server_clock);
+                    self.log.event("ability-recall", json!({"conn": self.conn, "instance": request.instance.to_guid(), "node": request.node,
+                        "accepted": frames.is_some()}));
+                    frames.map(|frames| ("deployment-recalled", frames))
                 }
                 Err(error) => self.rejected(event, error),
             }
@@ -1139,11 +1143,20 @@ impl Member {
     fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         match skills::StartRequest::parse(&event.message.body, world::LOCAL_PLAYER) {
             Ok(request) => {
-                let reply = self.gameplay.as_mut()?.player.on_skill_start(self.build, &request, &mut self.ids, server_clock);
+                let player = &mut self.gameplay.as_mut()?.player;
+                let reply = player.on_skill_start(self.build, &request, &mut self.ids, server_clock);
+                // An unanswered start is not announced, so its instance has no ID to write.
+                let refused = reply.as_ref().filter(|_| self.ids.index(request.instance).is_some()).is_some_and(|reply| {
+                    let stop = skills::stop(self.build, world::LOCAL_PLAYER, request.instance, &self.ids);
+                    reply.windows(stop.len()).any(|frames| frames == stop)
+                });
+                let readiness = player.abilities.readiness(&player.inventory);
                 self.log.event(if reply.is_some() { "practice-skill-start-replied" } else { "practice-skill-start-unimplemented" }, json!({"conn": self.conn,
                     "script": request.scripts[0].to_guid(), "instance": request.instance.to_guid(),
                     "argumentTypes": request.arguments.iter().map(|argument| &argument.type_name).collect::<Vec<_>>(),
-                    "flags": request.flags, "reusedInstance": request.reused_instance}));
+                    "flags": request.flags, "reusedInstance": request.reused_instance, "refused": refused,
+                    "refillInMs": readiness.refill_at.filter(|&at| at != u64::MAX).map(|at| at.saturating_sub(server_clock)),
+                    "lockedForMs": readiness.locked_until.saturating_sub(server_clock), "withheld": readiness.withheld}));
                 reply.map(|reply| ("practice-skill-instance", reply))
             }
             Err(error) => self.rejected(event, error),
@@ -1172,6 +1185,14 @@ impl Member {
 
     fn on_practice_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         let practice = self.gameplay.as_mut()?;
+        let readiness = practice.player.abilities.readiness(&practice.player.inventory);
+        if self.logged_readiness.replace(readiness) != Some(readiness) {
+            self.log.event("ability-readiness", json!({"conn": self.conn, "ability": readiness.ability.map(Id::to_guid),
+                "ready": readiness.refill_at.is_none() && readiness.locked_until <= server_clock && !readiness.withheld,
+                "refillInMs": readiness.refill_at.filter(|&at| at != u64::MAX).map(|at| at.saturating_sub(server_clock)),
+                "lockedForMs": readiness.locked_until.saturating_sub(server_clock), "withheld": readiness.withheld,
+                "deployed": readiness.deployed, "alive": practice.player.alive()}));
+        }
         let before = practice.player.character();
         let previous_origin = practice.player.clock_origin();
         let suspicion = (practice.rejected_shots, practice.implausible_moves);
@@ -1183,8 +1204,22 @@ impl Member {
                     self.log.event("implausible-input", json!({"conn": self.conn, "rejectedShots": practice.rejected_shots,
                         "implausibleMoves": practice.implausible_moves}));
                 }
+                for used in practice.player.abilities.take_uses() {
+                    let feet = practice.player.position.position;
+                    let inventory = &practice.player.inventory;
+                    let item_type = inventory.ability().filter(|&(item, _)| item == used.item).map(|(_, item_type)| item_type)
+                        .or(inventory.gadget_item().filter(|&(item, ..)| item == used.item).map(|(_, item_type, _)| item_type));
+                    self.log.event("ability-throw", json!({"conn": self.conn, "outcome": used.outcome, "sequence": used.sequence,
+                        "item": used.item.to_guid(), "type": item_type.map(Id::to_guid),
+                        "origin": used.origin, "end": used.end, "player": feet,
+                        "distance": skills::ballistic::distance(used.end, feet), "refillInMs": used.refill_in, "locked": used.locked}));
+                }
+                for ended in practice.player.abilities.take_shield_ends() {
+                    self.log.event("flash-shield-ended", json!({"conn": self.conn, "reason": ended.reason, "lastedMs": ended.lasted_ms,
+                        "drawn": ended.drawn.map(Id::to_guid), "clip": ended.sidearm.map(|ammo| ammo.clip), "reserve": ended.sidearm.map(|ammo| ammo.reserve)}));
+                }
                 for refused in practice.refused_ammo.drain(..) {
-                    self.log.event("ammo-corrected", json!({"conn": self.conn, "weapon": refused.weapon.to_guid(),
+                    self.log.event("ammo-corrected", json!({"conn": self.conn, "weapon": refused.weapon.to_guid(), "reloadState": refused.reload_state,
                         "clip": refused.server.clip, "reserve": refused.server.reserve,
                         "reported": refused.reported.iter().map(|operation| json!({"kind": operation.kind, "clip": operation.clip, "reserve": operation.reserve})).collect::<Vec<_>>()}));
                 }
@@ -1430,6 +1465,22 @@ mod tests {
             assert_eq!(label, "enter-world");
             assert_eq!(frames, events::enter_world(build), "retry acknowledges entry without repeating initialization");
         }
+    }
+
+    #[test]
+    fn an_ability_start_without_an_answer_is_only_logged() {
+        let build = season3();
+        let world = World { kind: WorldKind::Practice, map: crate::content::get().practice_zone.map };
+        let folder = std::env::temp_dir().join(format!("battlecat-unanswered-start-{}", std::process::id()));
+        let mut member = Member::new(build, world, IdTable::default(), Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+            EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
+        let el_remedio = Id::from_guid("4EF8D9875E34C06C0003380C9F2CE281").unwrap();
+        let instance = Id { low: 0xa001, high: 1 };
+        let body = bots::record::skill_start([el_remedio, Id::NULL, Id::NULL], instance, 0);
+        let frame = crate::wire::message(build.events.skill_start, &body);
+        let start = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
+        assert!(member.on_skill_start(&start, 0).is_none());
+        assert!(member.ids.index(instance).is_none(), "the client may still name the instance in its throw");
     }
 
     #[test]

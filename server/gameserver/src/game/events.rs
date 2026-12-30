@@ -295,6 +295,20 @@ pub fn health_bonus_snapshot(build: &Build, agent: Id, clock: i64, health: i32, 
     w.into_message(build.events.health_snapshot)
 }
 
+/// Current Ultra charge together with an additive attribute modifier; a bonus of 0 removes it.
+pub fn attribute_bonus(build: &Build, agent: Id, charge: i32, attribute: Id, bonus: f32, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(3); // Agent snapshot and attribute component.
+    w.u64(0x4000000000);
+    w.int(charge);
+    w.empties(2);
+    w.uint(1);
+    w.id(attribute);
+    w.float(bonus);
+    w.into_message(build.events.health_snapshot)
+}
+
 /// Agent snapshot mask 0x200 assigns the faction used by the native target HUD.
 pub fn faction_snapshot(build: &Build, agent: Id, faction: Id, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);

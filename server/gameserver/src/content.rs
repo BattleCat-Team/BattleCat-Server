@@ -587,6 +587,12 @@ pub struct DeployedNpc {
     /// `SpawnNPC` node only after the first and starts the HUD's time-left bar (`SetSkillUIDuration`) after the second.
     pub link_waits: Option<[i32; 2]>,
     pub recall: Option<Recall>,
+    /// The graph that hides the NPC and shows it break apart (`skill_player_*_death`).
+    #[serde(default)]
+    pub death_script: Option<Id>,
+    /// An audio event the server plays on the breaking NPC, for a death graph whose own sound stays silent.
+    #[serde(default)]
+    pub death_sound: Option<Id>,
 }
 
 /// The owner takes the device back by holding the ability button.

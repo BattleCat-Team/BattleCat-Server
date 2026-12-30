@@ -15,6 +15,7 @@
     "trajectoryGraph": true,
     "lifetimeMs": 30000,
     "cooldownMs": 20000,
+    "deathScript": "08F17DF16425DD230003050172AA762D",
     "recall": { "node": 47711 },
     "maxFlightMs": 10000,
     "spawnDelayMs": 350,

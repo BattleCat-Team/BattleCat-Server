@@ -46,6 +46,8 @@ pub enum Shown {
     DeploymentAnimated(Deployment),
     /// A moving device follows a new plan; the plan names the owner's entity.
     DeploymentMoved(Deployment, super::npc::MotionPlan),
+    /// A recalled device breaks apart; its removal follows.
+    DeploymentBroken(Deployment),
     /// Legion's detonation graph, started at the device's position with this script.
     LegionDetonated(Deployment, Id),
     /// Legion locked on to a target: the warning metadata.
@@ -316,6 +318,11 @@ impl Remote {
             Shown::DeploymentHealth(deployment) => {
                 self.update_pending(deployment);
                 self.updated(deployment).map_or_else(Vec::new, |view| view.health(build, clock, ids))
+            }
+            Shown::DeploymentBroken(deployment) => {
+                self.update_pending(deployment);
+                let graph = self.inventory.instance();
+                self.updated(deployment).map_or_else(Vec::new, |view| view.break_apart(build, graph, ids))
             }
             Shown::DeploymentTeam(deployment) => {
                 self.update_pending(deployment);
