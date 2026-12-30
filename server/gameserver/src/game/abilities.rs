@@ -2378,6 +2378,11 @@ mod tests {
             assert!(!abilities.recall_deployment(build, &mut inventory, recall, &mut ids, 12_000).unwrap().is_empty());
             assert!(abilities.deployment.is_none());
             assert_eq!(abilities.deployment_refill.unwrap().1, 12_000 + cooldown);
+            // Everyone sees it break apart before it is gone.
+            assert!(matches!(abilities.shown.last(), Some(Shown::DeploymentBroken(_))));
+            abilities.tick(build, &mut inventory, &mut ids, 12_000 + device.break_ms() - 1, 0);
+            assert!(matches!(abilities.shown.last(), Some(Shown::DeploymentBroken(_))));
+            abilities.tick(build, &mut inventory, &mut ids, 12_000 + device.break_ms(), 0);
             assert!(matches!(abilities.shown.last(), Some(Shown::DeploymentRemoved(_))));
             assert!(abilities.recall_deployment(build, &mut inventory, recall, &mut ids, 12_001).is_none());
             abilities.tick(build, &mut inventory, &mut ids, 12_000 + cooldown, 12_000);
