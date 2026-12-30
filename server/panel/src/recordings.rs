@@ -69,7 +69,7 @@ impl Recordings {
 
     /// Opens a flagged match around its recorded position.
     pub fn watch_flagged(&self, ui: &mut egui::Ui, match_id: &str, profile: &str, at: Option<u64>) {
-        let Some(recording) = self.found.iter().flatten().flatten().find(|recording| recording.id == match_id) else {
+        let Some(recording) = self.found.iter().flatten().flatten().find(|recording| same_match(&recording.id, match_id)) else {
             ui.add_enabled(false, egui::Button::new("Watch flagged moment"))
                 .on_hover_text("The matching recording is not available on this server.");
             return;
@@ -125,6 +125,12 @@ impl Recordings {
     }
 }
 
+/// Whether two IDs name one match: recordings write it as the proxy does, with dashes, anti-cheat flags without.
+fn same_match(a: &str, b: &str) -> bool {
+    let digits = |id: &str| id.chars().filter(|&c| c != '-').map(|c| c.to_ascii_lowercase()).collect::<String>();
+    digits(a) == digits(b)
+}
+
 /// A player who left and came back is in the recording once per stay.
 fn player<'a>(ui: &mut egui::Ui, stays: impl Iterator<Item = &'a Player> + Clone) {
     let sum = |value: fn(&Player) -> u32| stays.clone().map(value).sum::<u32>();
@@ -173,6 +179,12 @@ mod tests {
             "seconds": 5, "bytes": 9, "running": true, "complete": false, "bots": 3, "players": [{"name": "A", "profile": "p", "team": "alpha",
             "kills": 1, "deaths": 2, "hits": 3, "heads": 1, "flags": [{"kind": "headshots", "text": "why"}]}]}])));
         assert_eq!(recordings.found.unwrap().unwrap()[0].players[0].flags[0].text, "why");
+    }
+
+    #[test]
+    fn a_flag_finds_the_recording_of_its_match() {
+        assert!(same_match("89995d21-8f4e-402d-bcd7-90acfa0efaa5", "89995D218F4E402DBCD790ACFA0EFAA5"));
+        assert!(!same_match("89995d21-8f4e-402d-bcd7-90acfa0efaa5", "89995D218F4E402DBCD790ACFA0EFAA6"));
     }
 
     #[test]
