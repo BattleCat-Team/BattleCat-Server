@@ -25,8 +25,9 @@ pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endp
     tls.alpn_protocols = vec![ALPN.as_bytes().to_vec()];
 
     let mut transport = quinn::TransportConfig::default();
-    transport.max_idle_timeout(Some(Duration::from_secs(5).try_into()?));
-    transport.keep_alive_interval(Some(Duration::from_secs(1)));
+    // Allow brief loss bursts and client hitches without dropping active matches mid-game.
+    transport.max_idle_timeout(Some(Duration::from_secs(15).try_into()?));
+    transport.keep_alive_interval(Some(Duration::from_millis(500)));
     transport.datagram_receive_buffer_size(Some(1 << 20));
     transport.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
     transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));

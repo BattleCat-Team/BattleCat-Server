@@ -8,6 +8,7 @@ function trackTransports(server) {
   const sockets = new Set(), sessions = new Set();
   transports.set(server, { sockets, sessions });
   server.on("connection", (socket) => {
+    socket.setKeepAlive(true, 30_000);
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
@@ -36,10 +37,17 @@ export function createBackendServer({ config, logger, auth, partyService, queueS
     handler,
   );
 
+  server.keepAliveTimeout = 60_000;
+  server.headersTimeout = 30_000;
+
   // A stream reset code does not identify why the SDK rejected the request.
   let h2SessionSeq = 0;
   server.on("session", (session) => {
     const sid = ++h2SessionSeq;
+    // Close abandoned HTTP/2 sessions so dropped clients do not leak sockets and memory.
+    session.setTimeout(180_000, () => {
+      if (!session.destroyed) session.destroy();
+    });
     session.on("goaway", (errorCode, lastStreamID, opaqueData) => {
       logger.warn("connection.h2_goaway", {
         sid,
