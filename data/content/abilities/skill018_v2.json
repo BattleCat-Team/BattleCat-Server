@@ -14,6 +14,7 @@
     "spawnNode": 32612,
     "lifetimeMs": 30000,
     "cooldownMs": 35000,
+    "deathScript": "3AB3094D62974E91000624AF86999E2F",
     "recall": { "node": 32721 },
     "maxFlightMs": 10000,
     "spawnHeight": 2,
