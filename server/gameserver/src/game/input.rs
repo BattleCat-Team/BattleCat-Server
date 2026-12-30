@@ -445,16 +445,48 @@ impl Relayed {
     /// The records this receiver can play next, each with its trailing playback byte; None when
     /// none is left.
     pub fn play(&self, playback: &mut Playback) -> Option<Played> {
-        let records: Vec<_> = self.records.iter().filter_map(|record| {
+        let mut records = Vec::with_capacity(self.records.len());
+        for (index, record) in self.records.iter().enumerate() {
+            if record.sequence <= playback.newest { continue; }
             let mut record = record.clone();
             if !playback.has_base(&record) && let Some(head) = record.complete_head.take() {
                 record.head = head;
                 record.base = None;
                 record.actions = Some(record.actions.unwrap_or_default());
             }
-            let byte = playback.play(&record)?;
-            Some((record, byte))
-        }).collect();
+            if !playback.has_base(&record) { continue; }
+            // Remote playback (f9f8c0) stalls and exits with DELTA-42 if a record's distance
+            // from the previous sequence exceeds 127; bridge larger gaps with complete keyframes.
+            if self.codec == Codec::Season3 && record.sequence.wrapping_sub(playback.newest) > 127
+                && let Some(body) = record.body()
+            {
+                if let Some(head) = record.complete_head.take() {
+                    record.head = head;
+                    record.base = None;
+                    record.actions = Some(record.actions.unwrap_or_default());
+                }
+                let room = usize::from(u8::MAX).saturating_sub(self.records.len() - index);
+                while record.sequence.wrapping_sub(playback.newest) > 127 && records.len() < room {
+                    let step = playback.newest.wrapping_add(127);
+                    let offset = record.offset.wrapping_sub(16 * record.sequence.wrapping_sub(step));
+                    let mut w = Writer::default();
+                    w.byte(0xff); w.uint((step as u32) << 1 | 1); w.uint(0); w.int(offset); w.raw(&body);
+                    let bridge = RelayedRecord {
+                        sequence: step, base: None, offset, complete_head: None,
+                        head: w.into_bytes(), alternate_position: None,
+                        after_position_bool: Vec::new(), actions: Some(Vec::new()),
+                    };
+                    if let Some(byte) = playback.play(&bridge) {
+                        records.push((bridge, byte));
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if let Some(byte) = playback.play(&record) {
+                records.push((record, byte));
+            }
+        }
         (!records.is_empty()).then(|| Played { codec: self.codec, base: self.base.clone(), origin: self.origin, seed: playback.seed, records })
     }
 }
@@ -462,7 +494,8 @@ impl Relayed {
 impl RelayedRecord {
     /// This soldier's full state with the sticks at rest, when it is known.
     fn body(&self) -> Option<Vec<u8>> {
-        let head = self.complete_head.as_ref().or_else(|| (self.base.is_none() && self.head[0] | native::ACTIONS == 0xff).then_some(&self.head))?;
+        let head = self.complete_head.as_ref()
+            .or_else(|| (self.base.is_none() && self.head.first().is_some_and(|b| b | native::ACTIONS == 0xff)).then_some(&self.head))?;
         still_body(head).ok()
     }
 }
@@ -1161,6 +1194,33 @@ mod tests {
         let ordinary = view.play(&mut continuing).unwrap();
         assert_eq!(ordinary.records[0].0.base, Some(117), "existing receivers keep their original delta bytes");
         assert_eq!(ordinary.records[0].0.head, relayed.records[0].head);
+    }
+
+    #[test]
+    fn season3_relay_bridges_sequence_gaps_over_127_with_stepping_stones() {
+        let raw = Message::parse(&fixture!("season3-partial-record-input")).unwrap();
+        let mut history = History::default();
+        history.observe(&decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap());
+        let mut relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 115, &mut Some(117), RelayOrigin::sender([1., 2., 3.])).unwrap().unwrap();
+        relayed.complete_from(&history, 115, [1., 2., 3.]);
+        // Simulate a 300-sequence (>1.05s) gap: receiver last played 100, next record is 400.
+        relayed.records[0].sequence = 400;
+        relayed.records[0].base = Some(399);
+        let mut playback = Playback { seed: 0, newest: 100, first: Some(100) };
+        let played = relayed.play(&mut playback).unwrap();
+        let steps: Vec<_> = played.records.iter().map(|(r, b)| (r.sequence, r.base, *b)).collect();
+        assert_eq!(steps, [
+            (227, None, 0x80 | 127),
+            (354, None, 0x80 | 127),
+            (400, None, 0x80 | 46),
+        ]);
+        assert_eq!(playback.newest, 400);
+        // Every bridged record must serialize cleanly for both the stream and datagram paths.
+        let ids = IdTable::default();
+        let mut w = Writer::with_ids(&ids);
+        played.write(&mut w);
+        assert!(!w.into_bytes().is_empty());
+        assert_eq!(played.movement(1, &ids).unwrap().message.records.len(), 3);
     }
 
     #[test]

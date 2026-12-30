@@ -3205,9 +3205,13 @@ impl Instance {
             let view = relayed.translated(|id| counterpart(id, seat, remote, &items, &deployment_ids));
             let Some(Some(remote)) = seat.member.remotes.get_mut(&conn) else { continue };
             let entity = remote.entity;
-            let Some(played) = view.play(&mut remote.playback) else { continue };
+            let mut next = remote.playback;
+            let Some(played) = view.play(&mut next) else { continue };
             match remote_player::relayed_frames(seat.member.build, entity, &played, &mut seat.member.ids, seat.member.packets) {
-                Ok(frames) => { seat.deliver(("remote-input", frames), log); }
+                Ok(frames) => {
+                    remote.playback = next;
+                    seat.deliver(("remote-input", frames), log);
+                }
                 Err(error) => log.event("remote-input-unsupported", json!({"conn": seat.member.conn(), "error": format!("{error:#}")})),
             }
         }
