@@ -180,7 +180,7 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.empty(); // +3960
     w.empty(); // +3976
     w.empty(); // +3992
-    feature_rollout(w, layout, menu, player.rewards_track); // S3 +4008 / S2 +3240
+    feature_rollout(w, layout, menu, player.rewards_track, player.input_locking); // S3 +4008 / S2 +3240
     // +4480: the custom playlist, which the search after a match repeats (`1cacb40`).
     w.uint(u32::try_from(player.custom_playlists.len()).expect("custom playlist count"));
     for &playlist in player.custom_playlists { w.id(playlist); }
@@ -219,30 +219,35 @@ const CHARACTER_MASTERY_TIER_COLLECTION: usize = 16;
 /// The local player's record update (S3 event 477, handler `17fc560` -> `2263a40`). It replaces the
 /// whole record the client first copies from WorldInfo's feature rollout, so it repeats those switches
 /// and adds the mastery tiers; the codec (`2177e00`) ends with two packed bools.
-pub fn player_record(build: &Build, menu: bool, rewards_track: bool) -> Vec<u8> {
+pub fn player_record(build: &Build, menu: bool, rewards_track: bool, input_locking: bool) -> Vec<u8> {
     let Some(opcode) = build.events.player_record else { return Vec::new(); };
     let mut w = Writer::default();
-    rollout_record(&mut w, &build.world_info, menu, rewards_track, true);
+    rollout_record(&mut w, &build.world_info, menu, rewards_track, input_locking, true);
     w.boolean(false);
     w.boolean(false);
     w.into_message(opcode)
 }
 
+/// Makes the client keep the input device the player chose for a session, offer the choice of meeting only that
+/// device and send both with every search (`1cf1f40`). It sends neither without the switch.
+const INPUT_LOCKING: &str = "gameplayInputLocking";
+
 // Current world switches override the UbiServices base values.
-fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, rewards_track: bool) {
-    rollout_record(w, layout, menu, rewards_track, false);
+fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, rewards_track: bool, input_locking: bool) {
+    rollout_record(w, layout, menu, rewards_track, input_locking, false);
 }
 
-fn rollout_record(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, rewards_track: bool, mastery_tiers: bool) {
+fn rollout_record(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, rewards_track: bool, input_locking: bool, mastery_tiers: bool) {
     // KillSwitchState: Missing 0, Enabled 1, Disabled 2, Hidden 3; ZigZag in both native codecs.
-    let switches: Vec<(&String, i32)> = if menu {
+    let mut switches: Vec<(&str, i32)> = if menu {
         let track: &[String] = if rewards_track { &layout.rewards_track_switches } else { &[] };
-        layout.menu_switches.iter().chain(&layout.enabled_switches).chain(track).map(|switch| (switch, 1))
-            .chain(layout.menu_hidden_switches.iter().filter(|switch| !track.contains(switch)).map(|switch| (switch, 3))).collect()
+        layout.menu_switches.iter().chain(&layout.enabled_switches).chain(track).map(|switch| (switch.as_str(), 1))
+            .chain(layout.menu_hidden_switches.iter().filter(|switch| !track.contains(switch)).map(|switch| (switch.as_str(), 3))).collect()
     } else {
-        layout.enabled_switches.iter().map(|switch| (switch, 1))
-            .chain(layout.game_disabled_switches.iter().map(|switch| (switch, 2))).collect()
+        layout.enabled_switches.iter().map(|switch| (switch.as_str(), 1))
+            .chain(layout.game_disabled_switches.iter().map(|switch| (switch.as_str(), 2))).collect()
     };
+    if input_locking { switches.push((INPUT_LOCKING, 1)); }
     w.string(""); // Configuration name.
     w.uint(switches.len() as u32); // First collection: switch name -> KillSwitchState.
     for (switch, state) in switches {
@@ -461,7 +466,7 @@ mod tests {
             (&crate::build::season3(), fixture!("season3-menu-feature-rollout")),
         ] {
             let mut w = Writer::default();
-            feature_rollout(&mut w, &build.world_info, true, false);
+            feature_rollout(&mut w, &build.world_info, true, false, false);
             assert_eq!(w.into_bytes(), expected);
         }
     }
@@ -470,7 +475,7 @@ mod tests {
     fn player_record_repeats_the_menu_switches_and_adds_the_mastery_tiers() {
         let build = crate::build::season3();
         let mut frames = crate::wire::FrameReader::default();
-        frames.push(&player_record(&build, true, false));
+        frames.push(&player_record(&build, true, false, false));
         let message = crate::wire::Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
         assert_eq!(message.opcode, 477);
         let native = fixture!("season3-menu-feature-rollout");
@@ -486,7 +491,7 @@ mod tests {
         expected.extend_from_slice(&native[at + 2..]);
         expected.push(0); // Two false flags share a byte.
         assert_eq!(message.body, expected);
-        assert!(player_record(&crate::build::season2(), true, false).is_empty());
+        assert!(player_record(&crate::build::season2(), true, false, false).is_empty());
     }
 
     #[test]
@@ -494,7 +499,7 @@ mod tests {
         let build = crate::build::season3();
         let states = |menu, track| {
             let mut w = Writer::default();
-            feature_rollout(&mut w, &build.world_info, menu, track);
+            feature_rollout(&mut w, &build.world_info, menu, track, false);
             let bytes = w.into_bytes();
             let mut r = Reader::new(&bytes);
             r.string(64).unwrap();
@@ -509,6 +514,24 @@ mod tests {
         assert_eq!(states(true, false), [Some(3), None]);
         assert_eq!(states(false, true), [None, None]);
         assert!(crate::build::season2().world_info.rewards_track_switches.is_empty());
+    }
+
+    #[test]
+    fn input_matchmaking_locks_the_input_in_every_world() {
+        for build in [crate::build::season2(), crate::build::season3()] {
+            for (menu, input_locking) in [(true, true), (true, false), (false, true), (false, false)] {
+                let mut w = Writer::default();
+                feature_rollout(&mut w, &build.world_info, menu, false, input_locking);
+                let bytes = w.into_bytes();
+                let mut r = Reader::new(&bytes);
+                r.string(64).unwrap();
+                let states: Vec<i32> = (0..r.uint().unwrap()).filter_map(|_| {
+                    let (name, state) = (r.string(128).unwrap(), r.int().unwrap());
+                    (name == INPUT_LOCKING).then_some(state)
+                }).collect();
+                assert_eq!(states, if input_locking { vec![1] } else { Vec::new() });
+            }
+        }
     }
 
     #[test]
@@ -540,7 +563,7 @@ mod tests {
             assert_eq!(expected["validateStoreItemOwnership_WeaponsAndAttachments"], 1);
             assert_eq!(expected["kickAFK"], 2);
             let mut w = Writer::default();
-            feature_rollout(&mut w, &build.world_info, false, false);
+            feature_rollout(&mut w, &build.world_info, false, false, false);
             assert_eq!(switches(&w.into_bytes(), collections), expected);
         }
     }

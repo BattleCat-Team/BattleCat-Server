@@ -3,6 +3,7 @@
 const { Reader, packet, nativeUuid } = require("../wire.cjs");
 const { localGameInfo, resolveGameServer, matchAssignment } = require("./group.cjs");
 const { issueTicket, ticketPlayer, verifyTicket } = require("../tickets.cjs");
+const { searchInput } = require("../input-matching.cjs");
 const { findBuild } = require("../../../backend/src/build-policy.cjs");
 
 const PRACTICE_PLAYLIST = Buffer.from("0200000000000000314c415649564552", "hex");
@@ -45,7 +46,8 @@ function parseMatchRequest(body, build) {
   for (let i = r.number(256); i > 0; i--) exclusions.push(r.bytes(16));
   const groupId = r.bytes(16), sessionId = r.bytes(16), developer = r.string(63);
   const target = r.bytes(16), timeout = r.number();
-  const options = Buffer.from([r.number(255), r.number(255), r.number(255)]);
+  // With the feature switch gameplayInputLocking: only the same input, a gamepad, a party without a common input.
+  const input = [r.number(255), r.number(255), r.number(255)];
   const first = r.number(255), second = r.number(255);
   // On Season 3 (`customized`), the trailing 5 fields are `prevSessionInfo`:
   // myPlaylistId (16B), mySessionId (16B), myProxyId (varint), myPartySize (varint), myHasToxicPlayers (bool).
@@ -58,7 +60,7 @@ function parseMatchRequest(body, build) {
   const hasToxicPlayers = customized ? tailFlag : 0;
   r.done();
   return { authentication, service, participants, playlists, exclusions, groupId, sessionId,
-    developer, target, timeout, options, first, second,
+    developer, target, timeout, input, first, second,
     map: prevPlaylist, mode: prevSession, mapVariant: prevProxyId, modeVariant: prevPartySize,
     prevPlaylist, prevSession, prevProxyId, prevPartySize, hasToxicPlayers, custom };
 }
@@ -119,11 +121,12 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
         }) || (seen.size > 1 && seen.size !== party.members.length)) throw Error("Invalid party participants");
       }
       if (party?.members.length > 1)
-        response = matchmaking.joinParty(party, channel, authentication, request.playlists, request.authentication.token);
-      else response = matchmaking.join(channel, authentication, request.playlists, request.authentication.token);
+        response = matchmaking.joinParty(party, channel, authentication, request.playlists, request.authentication.token, request.input);
+      else response = matchmaking.join(channel, authentication, request.playlists, request.authentication.token, request.input);
       channel.matchSession = authentication;
       return { event: "match-queued", fields: { build, profile: authentication.claims.profileId,
-        playlists: request.playlists.map(p => p.name) }, response };
+        playlists: request.playlists.map(p => p.name),
+        ...(matchmaking.inputMatchmaking ? { input: searchInput(request.input) } : {}) }, response };
     } catch (error) {
       return { event: "match-request-rejected", fields: { reason: error.message }, response: packet(1, Buffer.from([5])) };
     }

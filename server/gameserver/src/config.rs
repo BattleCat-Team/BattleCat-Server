@@ -31,6 +31,8 @@ pub struct Config {
     pub collision_improvements: bool,
     /// Rewinds victim poses by measured shooter latency for hit, passthrough and melee checks.
     pub lag_compensation: bool,
+    /// Players may choose to meet only their own input device; the client then locks the chosen one.
+    pub input_matchmaking: bool,
     /// Emits detailed netcode and lag-compensation telemetry events in gameserver.ndjson.
     pub netcode_debug: bool,
 }
@@ -101,6 +103,7 @@ impl Config {
             bot_xp_multiplier: bot_xp_multiplier(text("XD_MATCH_BOT_XP_MULTIPLIER").as_deref())?,
             collision_improvements: bool_flag(text("XD_COLLISION_IMPROVEMENTS").as_deref(), "XD_COLLISION_IMPROVEMENTS", true)?,
             lag_compensation: bool_flag(text("XD_LAG_COMPENSATION").as_deref(), "XD_LAG_COMPENSATION", true)?,
+            input_matchmaking: bool_flag(text("XD_MATCH_INPUT_MATCHMAKING").as_deref(), "XD_MATCH_INPUT_MATCHMAKING", false)?,
             netcode_debug: bool_flag(text("XD_NETCODE_DEBUG").as_deref(), "XD_NETCODE_DEBUG", false)?,
         })
     }

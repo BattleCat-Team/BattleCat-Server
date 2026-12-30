@@ -100,6 +100,13 @@ test("BotXpMultiplier defaults to the original 0.25 VS Bots multiplier and valid
     assert.throws(() => loadServerConfig(directory(t, ""), { XD_MATCH_BOT_XP_MULTIPLIER: value }));
 });
 
+test("InputMatchmaking is off by default and validates true/false", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).inputMatchmaking, false);
+  assert.equal(loadServerConfig(directory(t, "[Matches]\nInputMatchmaking=true\n"), {}).inputMatchmaking, true);
+  assert.equal(loadServerConfig(directory(t, ""), { XD_MATCH_INPUT_MATCHMAKING: "true" }).inputMatchmaking, true);
+  assert.throws(() => loadServerConfig(directory(t, "[Matches]\nInputMatchmaking=maybe\n"), {}));
+});
+
 test("CollisionImprovements defaults to true and validates true/false", t => {
   assert.equal(loadServerConfig(directory(t, ""), {}).collisionImprovements, true);
   assert.equal(loadServerConfig(directory(t, "[Matches]\nCollisionImprovements=false\n"), {}).collisionImprovements, false);

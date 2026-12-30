@@ -114,6 +114,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     throw new Error("BotXpMultiplier must be a number from 0.0 to 1.0");
   const collisionImprovements = flag("CollisionImprovements", "XD_COLLISION_IMPROVEMENTS", true);
   const lagCompensation = flag("LagCompensation", "XD_LAG_COMPENSATION", true);
+  const inputMatchmaking = flag("InputMatchmaking", "XD_MATCH_INPUT_MATCHMAKING", false);
   const network = Object.freeze({
     datagramMovement: flag("DatagramMovement", "XD_DATAGRAM_MOVEMENT", false),
     datagramInput: flag("DatagramInput", "XD_DATAGRAM_INPUT", false),
@@ -341,7 +342,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, dedicated, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, playerWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, extensions, discord, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, playerWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, inputMatchmaking, network, federation, extensions, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -440,6 +441,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_MATCH_BOT_XP_MULTIPLIER: String(settings.botXpMultiplier),
     XD_COLLISION_IMPROVEMENTS: String(settings.collisionImprovements),
     XD_LAG_COMPENSATION: String(settings.lagCompensation),
+    XD_MATCH_INPUT_MATCHMAKING: String(settings.inputMatchmaking),
     XD_DATAGRAM_MOVEMENT: String(settings.network.datagramMovement),
     XD_DATAGRAM_INPUT: String(settings.network.datagramInput),
     XD_COMPACT_FORMAT: String(settings.network.compactFormat),

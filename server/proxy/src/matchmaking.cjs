@@ -6,6 +6,7 @@ const { CATALOGS, nativeGuid, playableModes, isDisabled } = require("./match-cat
 
 const { Ballot, candidates } = require("./ballot.cjs");
 const { placeTeams } = require("./team-placement.cjs");
+const { searchInput, inputsAgree } = require("./input-matching.cjs");
 
 /// How long a lobby waits for more players before its vote, and once it is full.
 const DEFAULT_PLAYER_WAIT_MS = 30000;
@@ -14,10 +15,11 @@ const playerCount = count => packet(2, varint(count));
 const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
-  constructor({ limit, lobbyMs, playlists, votingMs = 25000, playerWaitMs = DEFAULT_PLAYER_WAIT_MS, bots = false, clock = Date.now, choose = randomInt,
+  constructor({ limit, lobbyMs, playlists, votingMs = 25000, playerWaitMs = DEFAULT_PLAYER_WAIT_MS, bots = false, inputMatchmaking = false, clock = Date.now, choose = randomInt,
     readParty, playerParty, rating, isP2p = () => false, canQueue = () => true, findFollower, extensions = null, departure = { settleMs: 0, timeoutMs: 5000 } }) {
     this.limit = limit;
     this.bots = bots;
+    this.inputMatchmaking = inputMatchmaking;
     this.lobbyMs = lobbyMs;
     this.clock = clock;
     this.playlists = playlists;
@@ -94,7 +96,7 @@ class Matchmaking {
     return lobby;
   }
 
-  join(channel, authentication, playlists, authenticationToken) {
+  join(channel, authentication, playlists, authenticationToken, input) {
     this.prune();
     if (this.locked) return unavailable();
     const claims = authentication.claims;
@@ -106,10 +108,10 @@ class Matchmaking {
       return playerCount(this.lobbies.get(existing.lobby).members.size);
     }
     if (channel.queueMember) throw Error("Close the current search first");
-    return this.reserve([{ channel, authentication, authenticationToken }], playlists, channel);
+    return this.reserve([{ channel, authentication, authenticationToken }], playlists, channel, null, input);
   }
 
-  joinParty(party, channel, authentication, playlists, authenticationToken) {
+  joinParty(party, channel, authentication, playlists, authenticationToken, input) {
     this.prune();
     if (this.locked) return unavailable();
     const { appBuildId: build, profileId: profile, gameSessionId } = authentication.claims;
@@ -130,7 +132,7 @@ class Matchmaking {
       return { channel: { push() {} }, authentication: follower.authentication,
         authenticationToken: follower.authenticationToken, follower };
     });
-    return this.reserve(entries, playlists, channel, party);
+    return this.reserve(entries, playlists, channel, party, input);
   }
 
   partyIsCurrent(id, groupId, revision, build) {
@@ -138,7 +140,7 @@ class Matchmaking {
     return party?.groupId === groupId && party?.revision === revision;
   }
 
-  reserve(entries, playlists, except, party) {
+  reserve(entries, playlists, except, party, input) {
     const build = entries[0].authentication.claims.appBuildId;
     const catalog = this.catalog(build);
     const search = playlists.map(p => p.id.toString("hex")).sort();
@@ -175,6 +177,7 @@ class Matchmaking {
         region: this.extensions ? this.extensions.effectiveRegion(claims) : null,
         manualRegion: typeof claims.region === "string" ? claims.region : null,
         pings: claims.pings && typeof claims.pings === "object" ? claims.pings : null,
+        ...(this.inputMatchmaking && input ? { input: searchInput(input) } : {}),
         expires, authentication: authenticationToken,
         ...(party ? { partyId: party.id, partyGroup: party.groupId, partyRevision: party.revision } : {}) };
     });
@@ -238,7 +241,7 @@ class Matchmaking {
     const ping = lobby => this.extensions ? this.extensions.pingForRegion(searcher.pings, lobby.region) : 0;
     return [...this.lobbies.values()]
       .filter(lobby => lobby.build === build && (!lobby.p2p || poolP2p) && (!region || inRegion(lobby) || lobby.anyRegion) &&
-        accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity))
+        accepts(lobby) && inputsAgree([...lobby.members.values(), ...members]) && placeTeams([...lobby.members.values(), ...members], lobby.capacity))
       .map(lobby => ({ lobby, near: inRegion(lobby), ping: ping(lobby) }))
       .sort((a, b) => (b.near - a.near) || (a.near || a.ping === b.ping ? 0 : a.ping - b.ping) ||
         (b.lobby.members.size - a.lobby.members.size) ||
