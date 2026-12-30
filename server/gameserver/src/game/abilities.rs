@@ -210,9 +210,56 @@ pub struct Abilities {
     last_clock: TransientClock,
     /// What other players have yet to see of these uses.
     shown: Vec<Shown>,
+    /// What became of the owner's latest throws, for the log.
+    uses: Vec<ThrowUse>,
+    /// The latest logged throws: clients repeat a throw until it is confirmed.
+    logged_uses: Vec<(u32, &'static str)>,
 }
 
+/// What the server made of a throw the client reported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThrowUse {
+    pub item: Id,
+    pub sequence: u32,
+    pub outcome: &'static str,
+    pub origin: [f32; 3],
+    pub end: [f32; 3],
+    /// Milliseconds until the ability is refilled, when the throw was handled.
+    pub refill_in: Option<u64>,
+    pub locked: bool,
+}
+
+/// What decides whether the owner can use the ability.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Readiness {
+    pub ability: Option<Id>,
+    /// The server clock at which it is refilled; None when it is ready.
+    pub refill_at: Option<u64>,
+    pub locked_until: u64,
+    pub withheld: bool,
+    pub deployed: bool,
+}
+
+/// How many logged throws are remembered.
+const LOGGED_USES: usize = 16;
+
 impl Abilities {
+    pub fn readiness(&self, inventory: &Inventory) -> Readiness {
+        Readiness { ability: inventory.ability().map(|(_, item_type)| item_type), refill_at: self.deployment_refill.map(|(_, at)| at),
+            locked_until: self.locked_until, withheld: self.withheld, deployed: self.deployment.is_some() }
+    }
+
+    pub fn take_uses(&mut self) -> Vec<ThrowUse> { std::mem::take(&mut self.uses) }
+
+    fn log_use(&mut self, request: &ThrowRequest, outcome: &'static str, now: u64) {
+        let sequence = request.echo.sequence;
+        if self.logged_uses.contains(&(sequence, outcome)) { return; }
+        if self.logged_uses.len() == LOGGED_USES { self.logged_uses.remove(0); }
+        self.logged_uses.push((sequence, outcome));
+        self.uses.push(ThrowUse { item: request.item, sequence, outcome, origin: request.origin, end: request.end.position,
+            refill_in: self.deployment_refill.filter(|&(_, at)| at != u64::MAX).map(|(_, at)| at.saturating_sub(now)), locked: self.locked(now) });
+    }
+
     pub fn refill(&self) -> Option<Refill> { self.refill }
 
     pub fn take_shock_punch(&mut self, now: u64) -> Option<(Id, Id, content::ShockPunch)> {
@@ -243,7 +290,8 @@ impl Abilities {
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, pending_shock_punch: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, withheld: false, fabricator: false,
             flash_shield: None, flash_shield_position: [0.; 3], flash_shield_flashes: Vec::new(),
-            shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new() }
+            shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new(),
+            uses: Vec::new(), logged_uses: Vec::new() }
     }
 
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
@@ -1908,15 +1956,27 @@ impl Abilities {
         let mut throws: Vec<_> = throws.iter().collect();
         throws.sort_by_key(|request| request.echo.sequence);
         for request in throws {
-            if self.thrown.is_some_and(|newest| request.echo.sequence <= newest)
-                || request.object_ids.iter().any(|&id| id != Id::NULL && ids.index(id).is_some()) {
+            if self.thrown.is_some_and(|newest| request.echo.sequence <= newest) {
+                if !self.logged_uses.iter().any(|&(sequence, _)| sequence == request.echo.sequence) {
+                    self.log_use(request, "refused-stale-sequence", server_clock);
+                }
+                continue;
+            }
+            if request.object_ids.iter().any(|&id| id != Id::NULL && ids.index(id).is_some()) {
+                self.log_use(request, "refused-known-object-id", server_clock);
                 continue;
             }
             let ability = granted_ability(build, inventory, request);
             if let Some((weapon, Mechanic::DeployedNpc(npc))) = ability {
-                if !Deployment::matches(request, &npc) { continue; }
+                if !Deployment::matches(request, &npc) {
+                    self.log_use(request, "refused-unexpected-request", server_clock);
+                    continue;
+                }
                 self.thrown = Some(request.echo.sequence);
-                if self.deployment_refill.is_some() || self.locked(server_clock) { continue; }
+                if self.deployment_refill.is_some() || self.locked(server_clock) {
+                    self.log_use(request, "refused-not-ready", server_clock);
+                    continue;
+                }
                 let instance = inventory.instance();
                 let entity = inventory.instance();
                 if npc.incinerator.is_some() { inventory.instance(); }
@@ -1944,9 +2004,13 @@ impl Abilities {
                     frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, delay as f32 / 1000., ids).unwrap_or_default());
                 }
             } else if let Some((weapon, Mechanic::ShockWire(wire))) = ability {
-                if request.fuse_ms != -1 || request.variant != 0 { continue; }
+                if request.fuse_ms != -1 || request.variant != 0 {
+                    self.log_use(request, "refused-unexpected-request", server_clock);
+                    continue;
+                }
                 self.thrown = Some(request.echo.sequence);
                 if self.locked(server_clock) || self.withheld || !self.shock_wire.begin_deploy(weapon, wire, self.refill, request.end.position, server_clock) {
+                    self.log_use(request, "refused-not-ready", server_clock);
                     frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
                     continue;
                 }
@@ -1963,13 +2027,20 @@ impl Abilities {
                 ));
                 frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), wire.equip_script, cooldown as f32 / 1000., ids).unwrap_or_default());
             } else if let Some((weapon, Mechanic::ThrownScript(thrown))) = ability {
-                if !Grenade::matches_ability(request, &thrown) { continue; }
+                if !Grenade::matches_ability(request, &thrown) {
+                    self.log_use(request, "refused-unexpected-request", server_clock);
+                    continue;
+                }
                 if thrown.direct_damage.is_some() {
                     let norm: f32 = request.direction.iter().map(|v| v * v).sum();
-                    if skills::ballistic::distance(request.origin, position) > 4. || !(0.98..=1.02).contains(&norm) { continue; }
+                    if skills::ballistic::distance(request.origin, position) > 4. || !(0.98..=1.02).contains(&norm) {
+                        self.log_use(request, "refused-implausible-origin", server_clock);
+                        continue;
+                    }
                 }
                 self.thrown = Some(request.echo.sequence);
                 if self.deployment_refill.is_some() || self.locked(server_clock) {
+                    self.log_use(request, "refused-not-ready", server_clock);
                     frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
                     continue;
                 }
@@ -2000,8 +2071,11 @@ impl Abilities {
                 self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms)
                     .or_else(|| self.fabricator.then_some(server_clock + crate::game::talents::FABRICATOR_REFILL_MS));
             } else {
+                // Lockout and the drone strike work through their graphs, which report on their own.
+                self.log_use(request, if ability.is_some() { "left-to-its-graph" } else { "refused-unknown-item" }, server_clock);
                 continue;
             }
+            self.log_use(request, "accepted", server_clock);
             frames.extend(events::announce(build, ids, &request.echo.ids()));
             frames.extend(request.confirmation(ids, build, clock));
             self.shown.push(Shown::Thrown { request: request.clone(), clock });
@@ -2312,6 +2386,34 @@ mod tests {
         assert!(!abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 21_000 + delay,
             request.input_clock as u64, request.origin).is_empty());
         assert!(abilities.deployment.unwrap().taken_by().is_none());
+    }
+
+    #[test]
+    fn every_throw_is_logged_once_with_what_became_of_it() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let faction = content::get().faction(5).unwrap();
+        let mut inventory = Inventory::starting_at(request.item.low);
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut ids);
+        let mut abilities = Abilities::new(None);
+        assert_eq!(abilities.readiness(&inventory).refill_at, None);
+        let mut throw = |request: &ThrowRequest, now: u64| {
+            abilities.on_throws(build, &mut inventory, std::slice::from_ref(request), &mut ids, now, request.input_clock as u64, request.origin);
+            abilities.take_uses().iter().map(|used| used.outcome).collect::<Vec<_>>()
+        };
+        assert_eq!(throw(&request, 0), ["accepted"]);
+        // The client repeats a throw until it is confirmed.
+        assert!(throw(&request, 1).is_empty());
+        request.echo.sequence += 1;
+        assert_eq!(throw(&request, 2), ["refused-known-object-id"]);
+        request.object_ids[0].low += 1; request.object_ids[1].low += 1;
+        assert_eq!(throw(&request, 3), ["refused-not-ready"]);
+        request.echo.sequence += 1;
+        request.variant = 1;
+        assert_eq!(throw(&request, 4), ["refused-unexpected-request"]);
+        assert!(abilities.readiness(&inventory).refill_at.is_some());
     }
 
     #[test]
