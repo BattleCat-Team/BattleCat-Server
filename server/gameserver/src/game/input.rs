@@ -544,7 +544,7 @@ impl Playback {
     }
 
     fn has_base(&self, record: &RelayedRecord) -> bool {
-        record.base.is_none_or(|base| self.first.is_some_and(|first| base >= first))
+        record.base.is_none_or(|base| self.first.is_some_and(|first| base >= first && base <= self.newest))
     }
 }
 
@@ -1221,6 +1221,13 @@ mod tests {
         played.write(&mut w);
         assert!(!w.into_bytes().is_empty());
         assert_eq!(played.movement(1, &ids).unwrap().message.records.len(), 3);
+        // A smaller gap (<127) whose delta base was never sent to this receiver must also upgrade to complete.
+        relayed.records[0].sequence = 450;
+        relayed.records[0].base = Some(449);
+        let upgraded = relayed.play(&mut playback).unwrap();
+        assert_eq!(upgraded.records.len(), 1);
+        assert_eq!(upgraded.records[0].0.base, None);
+        assert_eq!(upgraded.records[0].1, 0x80 | 50);
     }
 
     #[test]
