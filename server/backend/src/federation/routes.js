@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createProgression } from "../progression.js";
 import { createInventory } from "../inventory.js";
+import { exportQuests, loadCustomQuests } from "../custom-quests.js";
 
 const FEDERATION_PREFIX = "/revival/v1/federation/";
 const PLAYER_SNAPSHOT_PATH = /^\/revival\/v1\/federation\/players\/([^/]+)\/snapshot$/u;
@@ -63,6 +64,7 @@ function normalizeVersion(version) {
 export function createFederationRouter({ config, auth, federationStore, antiExploit, logger, centralVersion = "", inventory: sharedInventory = null, rewards = null }) {
   const inventory = sharedInventory ?? (auth ? createInventory(auth, config) : null);
   const progression = auth ? createProgression(auth, inventory, null, rewards) : null;
+  const quests = exportQuests(loadCustomQuests());
 
   function expectedVersion() {
     const configured = String(config.federation?.requiredVersion ?? "").trim();
@@ -85,6 +87,7 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
       unreleasedStoreItems: Boolean(config.unreleasedStoreItems),
       hitChecks: "block",
       limits: antiExploit.limits,
+      quests,
     };
   }
 

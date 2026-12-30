@@ -63,6 +63,8 @@ function normalize(value, key = "") {
     return text;
   }
   if (Array.isArray(value)) return value.map((item) => normalize(item, key));
+  // Changes with every quest (test/quest-files.test.js covers the files).
+  if (key === "questFiles") return { ...value, sha256: "<sha256>" };
   if (value && typeof value === "object")
     return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, normalize(item, name)]));
   return value;

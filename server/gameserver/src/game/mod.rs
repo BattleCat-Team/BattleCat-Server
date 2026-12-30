@@ -356,6 +356,13 @@ impl Member {
         }
     }
 
+    /// What the match has added so far to the challenges and quests, and the popup of a quest it completed.
+    pub(super) fn legacy_update(&mut self, deltas: &HashMap<String, u32>) -> Vec<u8> {
+        let xp = self.player.progression.xp.saturating_sub(self.match_start_xp).max(0) as u32;
+        progression::live_legacy_update(self.build, &mut self.ids, &self.player.progression,
+            &self.player.owned, deltas, xp, &mut self.sent_legacy_progress)
+    }
+
     /// Awards player XP live during a match and returns the `xpUpdate` wire frames (S3 440 / S2 439),
     /// which update the client's XP bar and automatically fire the Player Level Up HUD popup on level gain.
     pub(super) fn award_player_xp(&mut self, amount: i32) -> Vec<u8> {
@@ -897,9 +904,8 @@ impl Member {
             player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids, server_clock);
         }
         if std::mem::take(&mut self.legacy_progress_dirty) && self.world.kind == WorldKind::Match && !self.match_persisted {
-            let xp = self.player.progression.xp.saturating_sub(self.match_start_xp).max(0) as u32;
-            frames.extend(progression::live_legacy_update(self.build, &mut self.ids, &self.player.progression,
-                &self.player.owned, &self.match_badge_stats, xp, &mut self.sent_legacy_progress));
+            let deltas = progression::match_badge_deltas(&self.stats, self.match_badge_stats.iter().chain(self.badges.counts()));
+            frames.extend(self.legacy_update(&deltas));
         }
         if !frames.is_empty() {
             return Some((self.gameplay_label("practice-tick", "match-tick"), frames));

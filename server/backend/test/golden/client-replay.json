@@ -26,6 +26,10 @@
           ],
           "registrationEnabled": false
         },
+        "questFiles": {
+          "build": "main_1963",
+          "sha256": "<sha256>"
+        },
         "services": {
           "backend": "https://127.0.0.1",
           "websocket": "wss://127.0.0.1:8443/v1/websocket",
@@ -1065,6 +1069,10 @@
             "name"
           ],
           "registrationEnabled": false
+        },
+        "questFiles": {
+          "build": "main_1963",
+          "sha256": "<sha256>"
         },
         "services": {
           "backend": "https://127.0.0.1",

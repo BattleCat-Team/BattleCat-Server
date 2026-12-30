@@ -998,6 +998,9 @@ impl Instance {
                             && players.iter().all(|(_, _, _, _, stats, ..)| stats.objective_score <= member.stats.objective_score),
                         won: won && winners.len() == 1, scores, score_limit: plan.rules.score_limit,
                     });
+                    let mut stat_deltas = super::progression::match_badge_deltas(&member.stats, member.match_badge_stats.iter().chain(member.badges.counts()));
+                    super::progression::add_match_challenge_deltas(&mut stat_deltas, &member.stats, won, plan.mode.base());
+                    frames.extend(member.legacy_update(&stat_deltas));
                     let request = crate::backend::MatchCompleteRequest {
                         xp_gained,
                         kills: member.stats.kills,
@@ -1015,11 +1018,7 @@ impl Instance {
                         mvp: mvp_conn == Some(member.conn()),
                         faction_playtime,
                         weapon_xp: weapon_xp_delta,
-                        stat_deltas: {
-                            let mut deltas = super::progression::match_badge_deltas(&member.stats, member.match_badge_stats.iter().chain(member.badges.counts()));
-                            super::progression::add_match_challenge_deltas(&mut deltas, &member.stats, won, plan.mode.base());
-                            deltas
-                        },
+                        stat_deltas,
                         stat_bests: member.badges.bests().clone(),
                         character_xp: member.match_character_xp.iter().map(|(id, &xp)| (id.to_guid(), xp)).collect(),
                         last_match_result,

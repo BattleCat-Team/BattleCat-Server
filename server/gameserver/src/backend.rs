@@ -170,11 +170,14 @@ pub struct ProgressionData {
     pub stats: HashMap<Id, u32>,
     #[serde(default)]
     pub character_xp: HashMap<Id, u32>,
-    /// The active opt-in legacy challenge group and the earned XP of each opt-in group.
+    /// The active opt-in legacy challenge group, and the earned XP of each opt-in group and progress of each custom quest.
     #[serde(default)]
     pub legacy_opted_in: Option<Id>,
     #[serde(default)]
     pub legacy_progress: HashMap<Id, u32>,
+    /// The main server's custom quests (docs/custom-quests.md).
+    #[serde(default)]
+    pub quests: Vec<CustomQuest>,
     #[serde(default)]
     pub daily_challenges: Vec<DailyChallenge>,
     /// The current daily period, in Unix seconds.
@@ -183,6 +186,15 @@ pub struct ProgressionData {
     #[serde(default)]
     pub daily_end: u32,
     pub last_match_result: Option<SavedMatchResult>,
+}
+
+/// A statistic to reach for a skin; the backend knows the texts and the skin.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomQuest {
+    pub id: u16,
+    pub stat_uid: Id,
+    pub threshold: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -234,6 +246,7 @@ impl Default for ProgressionData {
             character_xp: HashMap::new(),
             legacy_opted_in: None,
             legacy_progress: HashMap::new(),
+            quests: Vec::new(),
             daily_challenges: Vec::new(),
             daily_start: 0,
             daily_end: 0,

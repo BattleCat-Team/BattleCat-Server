@@ -1,6 +1,7 @@
 //! Player progression, weapon progression, career statistics, badges/challenges and last match results.
 //! Values are loaded from `data/content/progression.json` (extracted from game assets).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -8,7 +9,7 @@ use std::sync::OnceLock;
 use anyhow::Context;
 use serde::Deserialize;
 
-use crate::backend::{PrestigeState, ProgressionData, SavedMatchResult};
+use crate::backend::{CustomQuest, PrestigeState, ProgressionData, SavedMatchResult};
 use crate::build::Build;
 use crate::content::{self, WeaponGroup};
 use crate::wire::{Id, IdTable, Writer};
@@ -121,7 +122,7 @@ pub struct PrestigeTier {
     pub unlock_all_gun_vault: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LegacyChallenge {
     group_uid: Id,
@@ -129,7 +130,24 @@ struct LegacyChallenge {
     stat_uid: Id,
     threshold: u32,
     opt_in: bool,
+    /// One of the server's quests: counts a statistic like the groups without opt-in, but from the quest's own
+    /// progress. Owning the reward does not complete it.
+    #[serde(skip)]
+    quest: bool,
     reward_store_uids: Vec<Id>,
+}
+
+/// A quest as the client knows it: a legacy group whose UIDs follow from the quest's number.
+fn quest_challenge(quest: &CustomQuest) -> LegacyChallenge {
+    let uid = |part: u8| Id::from_guid(&format!("B47C7E57C0DE00030002C5{:04X}0000{part:02X}", quest.id)).expect("32 hex digits");
+    LegacyChallenge { group_uid: uid(9), challenge_uid: uid(7), stat_uid: quest.stat_uid, threshold: quest.threshold,
+        opt_in: false, quest: true, reward_store_uids: Vec::new() }
+}
+
+/// The game's own legacy groups and the server's quests, which come with the player's progression.
+fn legacy_challenges(progression: &ProgressionData) -> impl Iterator<Item = Cow<'static, LegacyChallenge>> {
+    config().legacy_challenges.iter().map(Cow::Borrowed)
+        .chain(progression.quests.iter().map(quest_challenge).map(Cow::Owned))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1110,15 +1128,16 @@ pub fn weapon_mastery_update(build: &Build, ids: &mut IdTable, progression: &Pro
     challenge_status(build, ids, &weapon_mastery_statuses(progression, weapon_only), true)
 }
 
-/// The legacy unlock groups: opt-in groups count earned XP while active, the others a lifetime statistic.
+/// The legacy unlock groups and custom quests: opt-in groups count earned XP while active, quests a statistic since
+/// they exist, the others a lifetime statistic.
 fn legacy_statuses(progression: &ProgressionData, owned: &[Id]) -> Vec<ChallengeStatus> {
-    config().legacy_challenges.iter()
-        .flat_map(|legacy| legacy_status(legacy, progression, owned, 0)).collect()
+    legacy_challenges(progression)
+        .flat_map(|legacy| legacy_status(&legacy, progression, owned, 0)).collect()
 }
 
 fn legacy_status(legacy: &LegacyChallenge, progression: &ProgressionData, owned: &[Id], delta: u32) -> [ChallengeStatus; 2] {
     let category = ChallengeCategory::Legacy;
-    let earned = if legacy.opt_in { progression.legacy_progress.get(&legacy.group_uid) }
+    let earned = if legacy.opt_in || legacy.quest { progression.legacy_progress.get(&legacy.group_uid) }
         else { progression.stats.get(&legacy.stat_uid) };
     let unlocked = !legacy.reward_store_uids.is_empty() && legacy.reward_store_uids.iter().all(|uid| owned.contains(uid));
     let progress = earned.copied().unwrap_or(0).saturating_add(delta)
@@ -1153,27 +1172,30 @@ pub fn legacy_update(build: &Build, ids: &mut IdTable, progression: &Progression
     challenge_status(build, ids, &statuses, true)
 }
 
-/// Projects uncommitted match totals over the saved challenge snapshot.
+/// Projects uncommitted match totals over the saved challenge snapshot, and announces the quests they complete.
 pub fn live_legacy_update(build: &Build, ids: &mut IdTable, progression: &ProgressionData, owned: &[Id],
-    match_stats: &HashMap<&'static str, u32>, xp: u32, sent: &mut HashMap<Id, u32>) -> Vec<u8> {
+    match_stats: &HashMap<String, u32>, xp: u32, sent: &mut HashMap<Id, u32>) -> Vec<u8> {
     if build.codec != crate::build::Codec::Season3 { return Vec::new(); }
-    let mut updates = Vec::new();
-    for legacy in &config().legacy_challenges {
+    let (mut updates, mut announced) = (Vec::new(), Vec::new());
+    for legacy in legacy_challenges(progression) {
         let delta = if legacy.opt_in {
             if progression.legacy_opted_in == Some(legacy.group_uid) { xp } else { 0 }
         } else {
             match_stats.get(legacy.stat_uid.to_guid().as_str()).copied().unwrap_or(0)
         };
-        let [group, challenge] = legacy_status(legacy, progression, owned, delta);
+        let [group, challenge] = legacy_status(&legacy, progression, owned, delta);
         let previous = sent.entry(challenge.uid).or_insert_with(|| {
-            legacy_status(legacy, progression, owned, 0)[1].progress
+            legacy_status(&legacy, progression, owned, 0)[1].progress
         });
         if challenge.progress != *previous {
             *previous = challenge.progress;
-            updates.extend([group, challenge]);
+            // A completed group that is not silent opens the client's challenge popup.
+            if legacy.quest && challenge.completed { &mut announced } else { &mut updates }.extend([group, challenge]);
         }
     }
-    challenge_status(build, ids, &updates, true)
+    let mut frames = challenge_status(build, ids, &updates, true);
+    frames.extend(challenge_status(build, ids, &announced, false));
+    frames
 }
 
 pub fn weapon_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&Medal]) -> Vec<u8> {
@@ -1530,17 +1552,53 @@ mod tests {
             .find(|legacy| legacy.stat_uid == Id::from_guid(stat_uid).unwrap()).unwrap();
         let mut progression = ProgressionData::default();
         progression.stats.insert(legacy.stat_uid, 2);
-        let mut match_stats = HashMap::from([(stat_uid, 3)]);
+        let mut match_stats = HashMap::from([(stat_uid.to_owned(), 3)]);
         let mut sent = HashMap::new();
         let mut ids = IdTable::default();
         let update = live_legacy_update(season3(), &mut ids, &progression, &[], &match_stats, 0, &mut sent);
         assert_eq!(sent[&legacy.challenge_uid], 5);
         assert_eq!(records(&update).len(), 2);
         assert!(live_legacy_update(season3(), &mut ids, &progression, &[], &match_stats, 0, &mut sent).is_empty());
-        match_stats.insert(stat_uid, legacy.threshold);
+        match_stats.insert(stat_uid.to_owned(), legacy.threshold);
         assert!(!live_legacy_update(season3(), &mut ids, &progression, &[], &match_stats, 0, &mut sent).is_empty());
         assert_eq!(sent[&legacy.challenge_uid], legacy.threshold);
         assert_eq!(progression.stats[&legacy.stat_uid], 2);
+    }
+
+    #[test]
+    fn quests_count_their_own_progress_not_lifetime_statistics_or_ownership() {
+        // As the backend sends them with a player's progression.
+        let quests = serde_json::from_str(r#"[{"id":8,"statUid":"51BA9EBC62F6B7B40003BBDA90BACABF","threshold":25}]"#).unwrap();
+        let mut progression = ProgressionData { quests, ..ProgressionData::default() };
+        let quest = &quest_challenge(&progression.quests[0]);
+        assert_eq!(quest.group_uid.to_guid().as_str(), "B47C7E57C0DE00030002C50008000009");
+        let own = config().legacy_challenges.len();
+        assert_eq!(legacy_statuses(&progression, &[]).len(), 2 * (own + 1));
+        assert_eq!(legacy_statuses(&ProgressionData::default(), &[]).len(), 2 * own);
+        let stat = quest.stat_uid.to_guid();
+        progression.stats.insert(quest.stat_uid, quest.threshold * 10);
+        let progress = |progression: &ProgressionData, delta| {
+            let [group, challenge] = legacy_status(quest, progression, &quest.reward_store_uids, delta);
+            assert_eq!(group.completed, challenge.completed);
+            (challenge.progress, challenge.completed)
+        };
+        assert_eq!(progress(&progression, 0), (0, false));
+        progression.legacy_progress.insert(quest.group_uid, 4);
+        assert_eq!(progress(&progression, 3), (7, false));
+        assert_eq!(progress(&progression, quest.threshold), (quest.threshold, true));
+
+        let mut sent = HashMap::new();
+        let update = live_legacy_update(season3(), &mut IdTable::default(), &progression, &[], &HashMap::from([(stat.as_str().to_owned(), 2)]), 0, &mut sent);
+        assert!(!update.is_empty());
+        assert_eq!(sent[&quest.challenge_uid], 6, "the match's own count is added to the saved progress");
+
+        // Only the completing update is not silent, which opens the popup, and it is sent once.
+        let stats = HashMap::from([(stat.as_str().to_owned(), quest.threshold)]);
+        let completed = live_legacy_update(season3(), &mut IdTable::default(), &progression, &[], &stats, 0, &mut sent);
+        let announced = legacy_status(quest, &progression, &[], quest.threshold);
+        assert_eq!(completed, challenge_status(season3(), &mut IdTable::default(), &announced, false));
+        assert_ne!(completed, challenge_status(season3(), &mut IdTable::default(), &announced, true));
+        assert!(live_legacy_update(season3(), &mut IdTable::default(), &progression, &[], &stats, 0, &mut sent).is_empty());
     }
 
     #[test]

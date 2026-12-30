@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openAccountStore } from "../src/auth/store.js";
+import { loadCustomQuests, parseCustomQuests } from "../src/custom-quests.js";
 import { createInventory } from "../src/inventory.js";
 import { createProgression, playerLevelFromXp, weaponLevelFromXp, prestigeLevelFromXp, prestigeXpForLevel, isTrackableWeapon, computeSkillRating, dailyPeriod, drawDailies } from "../src/progression.js";
 
@@ -277,6 +278,63 @@ test("daily challenges grant XP; legacy groups unlock by statistic or opted-in X
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("custom quests count from zero, not from lifetime statistics, and give their reward once", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bc-quest-"));
+  const store = openAccountStore(dir);
+  try {
+    const user = store.openProfile("QuestTester", Math.floor(Date.now() / 1000));
+    const prog = createProgression(Object.create(store, {
+      findAccount: { value: (id) => store.findById(id) },
+      saveLastMatchResult: { value: (id, json) => store.saveLastMatchResult(id, json, 0) },
+    }));
+    const quests = loadCustomQuests();
+    const quest = quests.find(({ threshold }) => threshold >= 20);
+    const { groupUid, statUid, threshold, rewardStoreUids: [reward] } = quest;
+    const owns = () => store.inventory(user.id).some(({ store_uid }) => store_uid === reward);
+    const progress = () => prog.get(user.id).legacyProgress[groupUid] ?? 0;
+
+    store.savePlayerStats(user.id, [[statUid, threshold * 10]]);
+    assert.equal(progress(), 0, "what the player did before does not count");
+    prog.recordMatch(user.id, match({}));
+    assert.deepEqual([progress(), owns()], [0, false]);
+    prog.recordMatch(user.id, match({ statDeltas: { [statUid]: 5 } }));
+    prog.recordLeave(user.id, JSON.stringify({ kills: 0, deaths: 0, assists: 0, score: 0, damage: 0, playtimeSeconds: 0, statDeltas: { [statUid]: 3 } }));
+    assert.deepEqual([progress(), owns()], [8, false]);
+    const others = quests.filter((other) => other.statUid !== statUid).map((other) => prog.get(user.id).legacyProgress[other.groupUid] ?? 0);
+    assert.ok(others.every((value) => value === 0), "only quests of that statistic advance");
+
+    const done = prog.recordMatch(user.id, match({ statDeltas: { [statUid]: threshold } }));
+    assert.ok(done.newlyUnlocked.includes(reward));
+    assert.deepEqual([progress(), owns()], [threshold, true]);
+    assert.ok(!prog.recordMatch(user.id, match({ statDeltas: { [statUid]: 5 } })).newlyUnlocked.includes(reward), "given once");
+    assert.ok(!prog.relockChallenges(user.id).revoked.includes(reward));
+
+    prog.reset(user.id, "challenges");
+    assert.deepEqual([progress(), owns()], [0, false]);
+    // A host lowered the threshold below this progress: the next match gives the reward.
+    store.saveChallengeState(user.id, JSON.stringify({ legacy: { progress: { [groupUid]: threshold + 5 } } }));
+    assert.ok(prog.recordMatch(user.id, match({})).newlyUnlocked.includes(reward));
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("custom quest mistakes are named", () => {
+  const skin = { title: "Sugar Rush", kind: "WeaponSkinItem", uid: "A".repeat(32), storeUid: "B".repeat(32), path: "a/b.mitem", picture: "a/b.dds" };
+  const skins = { sugar: skin };
+  const quest = { id: 1, goal: "Win 5 matches", statUid: "C".repeat(32), threshold: 5, skin: "sugar" };
+  const parse = (change) => parseCustomQuests({ enabled: true, quests: [{ ...quest, ...change }] }, skins);
+  assert.deepEqual(parse({}).map(({ groupUid, challengeUid, rewardStoreUids }) => [groupUid, challengeUid, rewardStoreUids]),
+    [["B47C7E57C0DE00030002C50001000009", "B47C7E57C0DE00030002C50001000007", ["B".repeat(32)]]]);
+  assert.deepEqual(parseCustomQuests({ enabled: false, quests: [quest] }, skins), []);
+  for (const [change, problem] of [[{ id: 0 }, /id must/u], [{ threshold: 0 }, /threshold/u], [{ statUid: "x" }, /statUid/u], [{ skin: "toString" }, /skins\.json/u],
+    [{ goal: 'Say "hi"' }, /goal/u], [{ goal: "two\nlines" }, /goal/u]]) assert.throws(() => parse(change), problem);
+  assert.throws(() => parseCustomQuests({ enabled: true, quests: [quest, quest] }, skins), /custom quest 2 .*already used/u);
+  const own = new Set(JSON.parse(fs.readFileSync(new URL("../../../data/content/progression.json", import.meta.url), "utf8")).legacyChallenges.map(({ groupUid }) => groupUid));
+  assert.ok(loadCustomQuests().every(({ groupUid }) => !own.has(groupUid)), "the game's own challenges stay");
 });
 
 test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapon filtering", () => {

@@ -52,7 +52,7 @@
 
 Each community node picks what to opt into in `server.ini` / `.env`, and Central authorizes each capability per node (`effective = nodeRequested && centralAllowed`):
 
-- **Progression (`SyncProgression=true`)**: Syncs player progression, inventory, cosmetics, loadouts, boosters, challenges, and prestige with Central. Central pushes its canonical progression policy (`Unlocks`, `UnreleasedStoreItems`, `BotXpMultiplier`, `Bots`, and anti-exploit limits) on heartbeat so synced nodes always mirror official progression rules.
+- **Progression (`SyncProgression=true`)**: Syncs player progression, inventory, cosmetics, loadouts, boosters, challenges, and prestige with Central. Central pushes its canonical progression policy (`Unlocks`, [custom quests](custom-quests.md), `UnreleasedStoreItems`, `BotXpMultiplier`, `Bots`, and anti-exploit limits) on heartbeat so synced nodes always mirror official progression rules.
 - **Playlists (`SyncPlaylists=true`)**: Mirrors Central's `[Playlist ...]` sections into `backend/data/synced-playlists.ini`, which the proxy serves automatically while locking local playlist edits.
 - **Friends List (`SyncFriends=true`)**: Proxies friend lists, searches, and friend requests through Central so players keep the same friends across BattleCat Official and opted-in community servers.
 

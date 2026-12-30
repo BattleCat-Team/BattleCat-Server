@@ -18,6 +18,7 @@ import { createStoreService } from "./ubiservices/store.js";
 import { createBattlePassService } from "./ubiservices/battlepass.js";
 import { createRewardsTrack } from "./rewards-track.js";
 import { createInventory } from "./inventory.js";
+import { createQuestSource } from "./quest-files.js";
 import { ubiservicesResponse } from "./ubiservices/routes.js";
 import { handleSocialRequest, isSocialPath } from "./social.js";
 import { createFederationRouter, isFederationPath } from "./federation/routes.js";
@@ -129,7 +130,7 @@ function readExtensionsState(config) {
   };
 }
 
-function discovery(config, auth, peerKey, queue, hostingState, federationClient) {
+function discovery(config, auth, peerKey, queue, hostingState, federationClient, questFiles) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   const p2p = Boolean(hostingState ? hostingState.p2p : config.p2p?.enabled);
   const dedicated = hostingState ? Boolean(hostingState.dedicated) : config.dedicated !== false;
@@ -155,6 +156,7 @@ function discovery(config, auth, peerKey, queue, hostingState, federationClient)
     ...(extensions && { extensions }),
     collisionImprovements: config.collisionImprovements, name: config.serverName ?? "BattleCat", ...auth.info(),
     ...(capacity && { capacity }),
+    ...(questFiles && { questFiles: questFiles.info }),
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),
     services: {
       backend: config.publicBackendUrl || "https://127.0.0.1",
@@ -169,6 +171,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
   rewards = auth && createRewardsTrack({ auth, config, logger }) }) {
   const startedAt = Date.now();
   const peerKey = hostingState.p2pAvailable && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
+  const questFiles = createQuestSource(federationClient, logger);
   const newsService = createNewsService(config, logger);
   const avatar = createAvatars({ avatarUrl: profile => auth?.avatarUrl(profile), logger });
   const entityService = createEntityService(auth);
@@ -200,8 +203,15 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     const headers = request.headers;
     if (url.pathname === "/revival/v1/server") {
       await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
-      return method === "GET" ? discovery(config, auth, peerKey, queueService, hostingState, federationClient)
+      return method === "GET" ? discovery(config, auth, peerKey, queueService, hostingState, federationClient, questFiles())
         : { status: 405, headers: { allow: "GET" }, body: { error: "method_not_allowed" } };
+    }
+    if (url.pathname === "/revival/v1/quest-files") {
+      await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
+      if (method !== "GET") return { status: 405, headers: { allow: "GET" }, body: { error: "method_not_allowed" } };
+      const files = questFiles();
+      if (!files) return { status: 404, body: { error: "no_quests" } };
+      return { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }, body: files.body };
     }
     if (url.pathname.startsWith("/revival/v1/queue/")) {
       await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));

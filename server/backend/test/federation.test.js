@@ -10,6 +10,7 @@ import { createFederationClient } from "../src/federation/client.js";
 import { createFederationRouter, extractPlaylistIni } from "../src/federation/routes.js";
 import { createFederationStore } from "../src/federation/store.js";
 import { createRequestHandler } from "../src/router.js";
+import { createQuestSource } from "../src/quest-files.js";
 
 test("anti-exploit blocks replay attacks and clamps excessive or short-match XP", async () => {
   let clock = 1_000_000;
@@ -206,10 +207,26 @@ test("federation supports permissions, SSO handoff, central/local bans, friends,
   assert.deepEqual(hbOk.progressionPolicy.unlocks, ["WeaponSkins"]);
   assert.equal(hbOk.progressionPolicy.botXpMultiplier, 0.25);
 
+  // The node's players get Central's quests, also when the node's own file differs, and Central counts them.
+  const nodeQuests = createQuestSource(nodeClient, logger);
+  const central = await (await fetch(`${centralUrl}/revival/v1/server`)).json();
+  assert.ok(hbOk.progressionPolicy.quests.length > 0);
+  assert.deepEqual(nodeQuests().info, central.questFiles);
+  const snapshot = await nodeClient.fetchPlayerSnapshot(aliceLogin.user.id, centralAuth.activeBuilds()[0]);
+  assert.deepEqual(snapshot.progression.quests, hbOk.progressionPolicy.quests.map(({ id, statUid, threshold }) => ({ id, statUid, threshold })));
+  const policy = nodeClient.state.progressionPolicy;
+  nodeClient.state.progressionPolicy = { ...policy, quests: [{ ...policy.quests[0], goal: "Changed on Central" }] };
+  assert.notEqual(nodeQuests().info.sha256, central.questFiles.sha256);
+  nodeClient.state.progressionPolicy = { ...policy, quests: [{ ...policy.quests[0], skin: "unknown" }] };
+  assert.equal(nodeQuests(), null, "quests the node cannot show are left out");
+  nodeClient.state.progressionPolicy = { ...policy, quests: [] };
+  assert.equal(nodeQuests(), null, "Central has turned them off");
+
   // 3) Central permission update revokes progression without revoking key.
   centralStore.updateNodePermissions(created.id, { allowProgression: false });
   const hbRevokedProg = await nodeClient.heartbeat(2);
   assert.equal(hbRevokedProg.effectiveSync.progression, false);
+  assert.deepEqual(nodeQuests().info, createQuestSource(null)().info, "without the sync the node has its own quests");
   centralStore.updateNodePermissions(created.id, { allowProgression: true });
   await nodeClient.heartbeat(2);
 

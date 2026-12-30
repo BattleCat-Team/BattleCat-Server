@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "quests": [
+    { "id": 1, "goal": "Win 50 matches", "statUid": "D79337625B74732E0001CEC8CEB30F91", "threshold": 50, "skin": "player_gear_fac004_char022_line077_v001" },
+    { "id": 2, "goal": "Get 100 headshot kills", "statUid": "ACDD50D4642D4EA50001E35FF5F3FC5F", "threshold": 100, "skin": "player_gear_fac009_char029_line059_v001" },
+    { "id": 3, "goal": "Eliminate 1,000 enemies", "statUid": "D79337625B58BF7B00019D9CB2B2FBA0", "threshold": 1000, "skin": "player_gear_fac001_char002_line031_v001" },
+    { "id": 4, "goal": "Finish 25 matches with more kills than deaths", "statUid": "D79337625B870EC50002299CE963B4FF", "threshold": 25, "skin": "player_gear_fac004_char022_line043_v001" },
+    { "id": 5, "goal": "Get 500 kills with assault rifles", "statUid": "51BA9EBC62F6B7910003B7AB746B5438", "threshold": 500, "skin": "w_mod_skin_acr_victorian_bc_01" },
+    { "id": 6, "goal": "Get 200 kills with submachine guns", "statUid": "51BA9EBC62F6B7A20003B9C0D647BF32", "threshold": 200, "skin": "w_mod_skin_mp7_flowerpower_bc_01" },
+    { "id": 7, "goal": "Get 50 kills with pistols", "statUid": "51BA9EBC62F6BBB000043A169558FE76", "threshold": 50, "skin": "w_mod_skin_pi001_line031" },
+    { "id": 8, "goal": "Get 25 kills with light machine guns", "statUid": "51BA9EBC62F6B7B40003BBDA90BACABF", "threshold": 25, "skin": "w_mod_skin_lmg004_line030" }
+  ]
+}

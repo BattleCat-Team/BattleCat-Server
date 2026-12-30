@@ -5,6 +5,7 @@ import path from "node:path";
 import buildPolicy from "./build-policy.cjs";
 import storeItems from "./store-items.cjs";
 import { computeSkillRating } from "./skill-rating.cjs";
+import { loadCustomQuests } from "./custom-quests.js";
 
 const DATA = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/progression.json"), "utf8"));
 const AMMO = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/weapons/ammo.json"), "utf8"));
@@ -74,6 +75,8 @@ const MATCH_BADGE_STATS = {
 };
 
 const LEGACY = new Map(DATA.legacyChallenges.map((group) => [group.groupUid, group]));
+/// Quests keep their own progress next to the opt-in groups', so what a player did before a quest existed does not count.
+const QUESTS = loadCustomQuests();
 const DAILY = DATA.dailyChallenges;
 const DIFFICULTIES = ["easy", "medium", "hard"];
 const HOUR_MS = 3_600_000;
@@ -281,7 +284,8 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
   function challengeState(profileId, now = Date.now()) {
     const saved = JSON.parse(auth.challengeState(profileId) ?? "{}");
     const state = {
-      legacy: { optedIn: saved.legacy?.optedIn ?? null, progress: saved.legacy?.progress ?? {} },
+      legacy: { optedIn: saved.legacy?.optedIn ?? null, progress: saved.legacy?.progress ?? {},
+        rewardedQuests: saved.legacy?.rewardedQuests ?? [] },
       daily: saved.daily,
     };
     const period = dailyPeriod(now);
@@ -296,8 +300,8 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
     auth.saveChallengeState(profileId, JSON.stringify(state));
   }
 
-  /// Advances the opted-in legacy group by earned XP and the daily challenges by statistic deltas.
-  /// Returns the daily XP reward and the store items of completed legacy groups.
+  /// Advances the opted-in legacy group by earned XP, and the custom quests and daily challenges by statistic
+  /// deltas. Returns the daily XP reward and the store items of completed legacy groups and quests.
   function advanceChallenges(profileId, xpGained, statDeltas) {
     const state = challengeState(profileId);
     const unlocked = [];
@@ -309,6 +313,15 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
         unlocked.push(...group.rewardStoreUids);
         state.legacy.optedIn = null;
       }
+    }
+    for (const { groupUid, statUid, threshold, rewardStoreUids } of QUESTS) {
+      const { progress, rewardedQuests } = state.legacy;
+      const delta = statDeltas.get(statUid) ?? 0;
+      if (delta > 0) progress[groupUid] = Math.min(threshold, (progress[groupUid] ?? 0) + delta);
+      // Not only on reaching it: a host can lower the threshold below a player's progress.
+      if ((progress[groupUid] ?? 0) < threshold || rewardedQuests.includes(groupUid)) continue;
+      rewardedQuests.push(groupUid);
+      unlocked.push(...rewardStoreUids);
     }
     let xpReward = 0;
     for (const daily of state.daily.challenges) {
@@ -325,15 +338,16 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
     return { xpReward, unlocked };
   }
 
-  /// Revokes the legacy challenge rewards the player has not earned, so those items stay locked
+  /// Revokes the legacy challenge and quest rewards the player has not earned, so those items stay locked
   /// until their challenge is done. Returns the revoked store UIDs.
   function relockChallenges(profileId) {
     const { legacy } = challengeState(profileId);
     const stats = new Map(auth.playerStats(profileId).map(({ stat_uid, value }) => [stat_uid, value]));
-    const earned = (group) => (group.optIn ? legacy.progress[group.groupUid] ?? 0 : stats.get(group.statUid) ?? 0) >= group.threshold;
-    const kept = new Set([...DATA.legacyChallenges.filter(earned).flatMap(({ rewardStoreUids }) => rewardStoreUids),
+    const earned = (group) => (group.optIn || group.quest ? legacy.progress[group.groupUid] ?? 0 : stats.get(group.statUid) ?? 0) >= group.threshold;
+    const groups = [...DATA.legacyChallenges, ...QUESTS];
+    const kept = new Set([...groups.filter(earned).flatMap(({ rewardStoreUids }) => rewardStoreUids),
       ...(rewards?.granted(profileId) ?? [])]);
-    const locked = [...new Set(DATA.legacyChallenges.flatMap(({ rewardStoreUids }) => rewardStoreUids))]
+    const locked = [...new Set(groups.flatMap(({ rewardStoreUids }) => rewardStoreUids))]
       .filter((uid) => !kept.has(uid));
     auth.revokeItems(profileId, locked);
     return locked;
@@ -441,6 +455,8 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       characterXp,
       legacyOptedIn: challenges.legacy.optedIn,
       legacyProgress: challenges.legacy.progress,
+      // Every game server gets them from here, also on another machine, so only this server needs the quest file.
+      quests: QUESTS.map(({ id, statUid, threshold }) => ({ id, statUid, threshold })),
       dailyChallenges: challenges.daily.challenges.map(({ statUid, ...daily }) => daily),
       dailyStart: periodStart(challenges.daily.period),
       dailyEnd: periodStart(challenges.daily.period + 1),
