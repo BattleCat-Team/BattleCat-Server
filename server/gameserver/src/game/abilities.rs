@@ -2391,12 +2391,14 @@ mod tests {
     }
 
     #[test]
-    fn a_recalled_turret_makes_room_for_the_next_one() {
+    fn a_recalled_turret_or_el_remedio_makes_room_for_the_next_one() {
         let build = season3();
         let frame = Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
         let captured = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
-        for (name, item, node, cooldown) in [("Scrap Turret", "657B1595593EA9AC000034C46FE37752", 25336, 40_000)] {
+        for (name, item, node, cooldown) in [("Scrap Turret", "657B1595593EA9AC000034C46FE37752", 25336, 40_000),
+            ("El Remedio", "2736EF8C5E3874D00004E7BEEE0A72DB", 27233, 30_000)] {
             let mut request = captured.clone();
+            if name == "El Remedio" { request.object_ids[0] = Id::NULL; }
             let mut inventory = Inventory::starting_at(request.item.low);
             let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
             inventory.grant_skills(build, LOCAL_PLAYER, Id::from_guid(item).unwrap(), content::get().faction(5).unwrap().ultimate, &mut ids);

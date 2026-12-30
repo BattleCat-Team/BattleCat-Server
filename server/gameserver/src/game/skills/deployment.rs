@@ -369,11 +369,15 @@ impl Deployment {
         let Some(script) = self.npc.death_script else { return Vec::new() };
         let mut frames = events::announce(build, ids, &[script, graph]);
         frames.extend(super::start(build, self.entity, script, graph, ids));
+        if let Some(sound) = self.npc.death_sound {
+            frames.extend(events::announce(build, ids, &[sound]));
+            frames.extend(events::agent_audio(build, self.entity, sound, ids));
+        }
         frames
     }
 
-    /// How long the hidden device stays after `break_apart`, for its effects to start.
-    pub fn break_ms(&self) -> u64 { 500 }
+    /// How long the hidden device stays after `break_apart`: a sound played on it stops with its removal.
+    pub fn break_ms(&self) -> u64 { if self.npc.death_sound.is_some() { 2_000 } else { 500 } }
 
     /// Advances to the next phase when it is due and returns what the owner's client receives.
     /// Creation is delivered before the spawn result, in separate input replies.
