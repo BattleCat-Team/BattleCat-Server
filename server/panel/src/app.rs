@@ -2647,6 +2647,9 @@ fn match_settings(ui: &mut egui::Ui, form: &mut Form) {
             .on_hover_text("Bots fill the open slots of Season 3 matches (Random mixes difficulties with at most one Strong bot per team). A match then starts with a single player.");
         row(ui, "Lag compensation", |ui| ui.checkbox(&mut form.lag_compensation, "Rewind player poses by latency"))
             .on_hover_text("Rewinds victim positions and stances using measured latency for hit, teammate passthrough and melee checks.");
+        row(ui, "Input-based matchmaking", |ui| ui.checkbox(&mut form.input_matchmaking, "Let players choose to meet only their own input"))
+            .on_hover_text("Players pick mouse and keyboard or controller, which the game locks while they search and play. Those who turn on \
+                \"same input\" in the game's settings only meet players with the same one. Off: everyone plays together.");
         choice_row(ui, "Impossible player hits", "hit checks", &mut form.log_hit_checks,
             &[(false, "Refuse their damage"), (true, "Count, only log them")])
             .on_hover_text("Hits off their shot, through walls, from behind cover or rewound past 300 ms of lag, \

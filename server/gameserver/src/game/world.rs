@@ -39,6 +39,8 @@ pub struct LocalPlayer<'a> {
     pub custom_playlists: &'a [Id],
     /// The menu shows the player's rewards track.
     pub rewards_track: bool,
+    /// The client locks the input device the player chose and offers input-based matchmaking.
+    pub input_locking: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,7 @@ impl World {
             selected_loadout: None,
             custom_playlists: &[],
             rewards_track: false,
+            input_locking: false,
             initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
                 Some(content::get().practice_zone.spawn)
             } else {
@@ -125,6 +128,7 @@ impl World {
             prestige_xp: profile.progression.prestige_xp.max(0),
             selected_loadout: profile.selected_loadout,
             rewards_track: profile.rewards_track.is_some(),
+            input_locking: profile.input_locking,
             ..player
         };
         let mut playlists = (menu || plan.is_some()).then(|| playlists::offered(definitions));

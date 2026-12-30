@@ -187,6 +187,7 @@ pub struct Form {
     /// [Matches] Bots: Off, Weak, Medium, Strong or Random.
     pub bots: String,
     pub lag_compensation: bool,
+    pub input_matchmaking: bool,
     /// Store item category -> every player owns its items ([Unlocks]).
     pub unlocks: BTreeMap<String, bool>,
     pub unreleased_store_items: bool,
@@ -305,6 +306,7 @@ impl Form {
                 _ => return Err("[Matches] Bots must be Off, Weak, Medium, Strong or Random".to_owned()),
             }.to_owned(),
             lag_compensation: flag(settings, "LagCompensation", true)?,
+            input_matchmaking: flag(settings, "InputMatchmaking", false)?,
             lobby_minutes: number(settings, "LobbyMinutes", 15)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
             unreleased_store_items: text("UnreleasedStoreItems", "false").eq_ignore_ascii_case("true"),
@@ -410,6 +412,7 @@ impl Form {
         settings.set("Matches", "PlayerWaitSeconds", self.player_wait_seconds.to_string());
         settings.set("Matches", "Bots", self.bots.clone());
         settings.set("Matches", "LagCompensation", self.lag_compensation.to_string());
+        settings.set("Matches", "InputMatchmaking", self.input_matchmaking.to_string());
         settings.set("Matches", "LobbyMinutes", self.lobby_minutes.to_string());
         for (category, unlocked) in &self.unlocks {
             settings.set("Unlocks", category, unlocked.to_string());

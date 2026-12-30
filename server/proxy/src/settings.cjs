@@ -109,6 +109,8 @@ function loadSettings(env = process.env) {
     lobbyMs: integer(env, "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440) * 60000,
     /// The game server fills open match slots with bots (XD_MATCH_BOTS other than Off).
     bots: botsEnabled(env.XD_MATCH_BOTS ?? "off"),
+    /// Players may choose to meet only their own input device (src/input-matching.cjs).
+    inputMatchmaking: env.XD_MATCH_INPUT_MATCHMAKING === "true",
     matchKey: ticketKey(env.XD_MATCHMAKING_KEY),
     gameServer: gameServerForSession(parseGameServerEndpoints(env.XD_GAMESERVER_ENDPOINTS, connectionType),
       fallbackGameServer),

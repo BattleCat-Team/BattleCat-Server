@@ -327,6 +327,8 @@ pub struct PlayerData {
     pub quantities: HashMap<Id, i32>,
     /// Set when the backend shows a rewards track.
     pub rewards_track: Option<RewardsTrack>,
+    /// The server offers input-based matchmaking, so the client locks the input device the player chose.
+    pub input_locking: bool,
     /// Item UID of each equipped cosmetic.
     pub cosmetics: Vec<(Slot, Id)>,
     pub outfits: HashMap<Id, Id>,

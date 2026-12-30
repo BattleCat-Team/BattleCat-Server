@@ -5,6 +5,7 @@ const { nativeUuid, packet, varint } = require("./wire.cjs");
 const { objectivesReady, modeSpawns } = require("./match-catalog.cjs");
 const { issueTicket, ticketPlayer } = require("./tickets.cjs");
 const { placeTeams } = require("./team-placement.cjs");
+const { inputsAgree } = require("./input-matching.cjs");
 const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn, pushMenuReturn, loadedMatchResponse } = require("./services/group.cjs");
 
 const LOAD_TIMEOUT = 120000;
@@ -144,6 +145,7 @@ class MatchAllocations {
         gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
         partyId: member.partyId,
         partyGroup: member.partyGroup,
+        input: member.input,
         team: value.match.team, slot: value.match.slot, state: "loading", expires: now + LOAD_TIMEOUT, deadline: now + LOAD_TIMEOUT,
       })) };
     this.running.set(matchId, record);
@@ -258,7 +260,7 @@ class MatchAllocations {
       if (record.p2p && this.hosts && !this.hosts.canJoin(record, [...profiles])) continue;
       if (!selected.some(p => p.screen !== 6 && p.modes.includes(record.mode) && p.maps.includes(record.map))) continue;
       const active = record.players.filter(p => !["left", "failed"].includes(p.state));
-      if (active.some(p => profiles.has(p.profile))) continue;
+      if (active.some(p => profiles.has(p.profile)) || !inputsAgree([...active, ...members])) continue;
       const half = record.capacity / 2;
       const teamCounts = [0, 0], teamRatings = [0, 0];
       for (const p of active) {
@@ -339,7 +341,7 @@ class MatchAllocations {
       record.players = record.players.filter(p => p.gameSession !== member.gameSession && p.profile !== member.profile);
       record.players.push({
         gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
-        partyId: member.partyId, partyGroup: member.partyGroup,
+        partyId: member.partyId, partyGroup: member.partyGroup, input: member.input,
         team: value.match.team, slot: value.match.slot, state: "loading",
         expires: now + LOAD_TIMEOUT, deadline: now + LOAD_TIMEOUT,
       });

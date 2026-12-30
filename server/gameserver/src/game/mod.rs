@@ -1236,7 +1236,8 @@ impl Member {
         reply.extend(progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
         reply.extend(progression::character_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
         reply.extend(progression::prestige_sync(self.build, &mut self.ids, &self.player.progression.prestige));
-        reply.extend(world_info::player_record(self.build, self.world.kind == WorldKind::Menu, self.player.rewards_track.is_some()));
+        reply.extend(world_info::player_record(self.build, self.world.kind == WorldKind::Menu, self.player.rewards_track.is_some(),
+            self.player.input_locking));
         if self.world.kind == WorldKind::Menu
             && let Some(saved) = &self.player.progression.last_match_result
         {

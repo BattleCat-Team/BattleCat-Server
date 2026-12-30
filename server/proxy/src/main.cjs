@@ -38,7 +38,7 @@ state.extensions = settings.extensions
   ? new ExtensionHub({ settings, state, run: line => createCommands({ state, settings, log })(line), log })
   : null;
 state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs,
-  votingMs: settings.votingMs, playerWaitMs: settings.playerWaitMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
+  votingMs: settings.votingMs, playerWaitMs: settings.playerWaitMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, inputMatchmaking: settings.inputMatchmaking, playlists: state.playlists, readParty: authority.party,
   playerParty: authority.playerParty, rating: authority.rating, isP2p: isP2pSession, extensions: state.extensions,
   findFollower: (profile, build) => playerHandoff(state.groupChannels, profile, build),
   canQueue(token, gameSession) {

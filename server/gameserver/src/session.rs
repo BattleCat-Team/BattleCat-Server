@@ -166,6 +166,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
     let progression = server.backend.progression(&profile, &build.app_build_id).await?;
     let mut player = server.backend.player(&profile, &build.app_build_id).await?;
     player.progression = progression;
+    player.input_locking = config.input_matchmaking;
     let plan = match admission.match_id {
         Some(id) => Some(crate::game::match_world::Plan::admit(build, id, verified.r#match.context("missing match placement")?)?),
         None => None,
