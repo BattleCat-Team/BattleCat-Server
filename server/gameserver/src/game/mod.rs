@@ -1214,8 +1214,12 @@ impl Member {
                         "origin": used.origin, "end": used.end, "player": feet,
                         "distance": skills::ballistic::distance(used.end, feet), "refillInMs": used.refill_in, "locked": used.locked}));
                 }
+                for ended in practice.player.abilities.take_shield_ends() {
+                    self.log.event("flash-shield-ended", json!({"conn": self.conn, "reason": ended.reason, "lastedMs": ended.lasted_ms,
+                        "drawn": ended.drawn.map(Id::to_guid), "clip": ended.sidearm.map(|ammo| ammo.clip), "reserve": ended.sidearm.map(|ammo| ammo.reserve)}));
+                }
                 for refused in practice.refused_ammo.drain(..) {
-                    self.log.event("ammo-corrected", json!({"conn": self.conn, "weapon": refused.weapon.to_guid(),
+                    self.log.event("ammo-corrected", json!({"conn": self.conn, "weapon": refused.weapon.to_guid(), "reloadState": refused.reload_state,
                         "clip": refused.server.clip, "reserve": refused.server.reserve,
                         "reported": refused.reported.iter().map(|operation| json!({"kind": operation.kind, "clip": operation.clip, "reserve": operation.reserve})).collect::<Vec<_>>()}));
                 }

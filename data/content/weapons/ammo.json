@@ -322,7 +322,7 @@
     },
     "5C421F5C6229DCDF0002D1944C456948": {
       "name": "player_weapon_ultra005_sidearm_item",
-      "clipSize": 30,
+      "clipSize": 60,
       "reserve": 0
     }
   }

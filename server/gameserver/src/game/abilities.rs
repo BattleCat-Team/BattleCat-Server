@@ -214,6 +214,7 @@ pub struct Abilities {
     shown: Vec<Shown>,
     /// What became of the owner's latest throws, for the log.
     uses: Vec<ThrowUse>,
+    shield_ends: Vec<ShieldEnd>,
     /// The latest logged throws: clients repeat a throw until it is confirmed.
     logged_uses: Vec<(u32, &'static str)>,
 }
@@ -229,6 +230,16 @@ pub struct ThrowUse {
     /// Milliseconds until the ability is refilled, when the throw was handled.
     pub refill_in: Option<u64>,
     pub locked: bool,
+}
+
+/// A Flash Shield that ended, for the log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShieldEnd {
+    pub reason: &'static str,
+    /// The item type whose drawing ended it.
+    pub drawn: Option<Id>,
+    pub lasted_ms: u64,
+    pub sidearm: Option<Ammo>,
 }
 
 /// What decides whether the owner can use the ability.
@@ -249,6 +260,14 @@ impl Abilities {
     pub fn readiness(&self, inventory: &Inventory) -> Readiness {
         Readiness { ability: inventory.ability().map(|(_, item_type)| item_type), refill_at: self.deployment_refill.map(|(_, at)| at),
             locked_until: self.locked_until, withheld: self.withheld, deployed: self.deployment.is_some() }
+    }
+
+    pub fn take_shield_ends(&mut self) -> Vec<ShieldEnd> { std::mem::take(&mut self.shield_ends) }
+
+    fn log_shield_end(&mut self, reason: &'static str, drawn: Option<Id>, inventory: Option<&Inventory>, now: u64) {
+        let Some(shield) = self.flash_shield else { return };
+        self.shield_ends.push(ShieldEnd { reason, drawn, lasted_ms: now.saturating_sub(shield.started_at),
+            sidearm: inventory.and_then(Inventory::sidearm_weapon).map(|weapon| weapon.ammo) });
     }
 
     pub fn take_uses(&mut self) -> Vec<ThrowUse> { std::mem::take(&mut self.uses) }
@@ -293,7 +312,7 @@ impl Abilities {
             ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, withheld: false, fabricator: false,
             flash_shield: None, flash_shield_position: [0.; 3], flash_shield_flashes: Vec::new(),
             shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new(),
-            uses: Vec::new(), logged_uses: Vec::new() }
+            shield_ends: Vec::new(), uses: Vec::new(), logged_uses: Vec::new() }
     }
 
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
@@ -346,12 +365,12 @@ impl Abilities {
             && matches!(active.grenade.effect, content::GrenadeEffect::C4(c4) if request.node == c4.quick_trigger_node));
         if quick_trigger { return self.trigger_c4(build, ids, now); }
         if let Some(shield) = self.flash_shield.as_mut().filter(|s| s.matches_flash_node(build, request.instance, request.node)) {
-            if aiming { return Vec::new(); }
+            if aiming { return shield.refuse_flash(build, LOCAL_PLAYER, request.node, ids); }
             if let Some(frames) = shield.trigger_flash(build, LOCAL_PLAYER, ids, now) {
                 self.flash_shield_flashes.push(shield.config.flash);
                 return frames;
             }
-            return Vec::new();
+            return shield.refuse_flash(build, LOCAL_PLAYER, request.node, ids);
         }
         let Some(field) = self.field.as_mut().filter(|field|
             field.instance == request.instance && field.deploy_node() == Some(request.node)) else { return Vec::new(); };
@@ -832,7 +851,20 @@ impl Abilities {
             frames.extend(request.message(ids, build));
             let shield = skills::FlashShield::start(config, ultimate_type, request.instance, now);
             frames.extend(shield.shield_raised(LOCAL_PLAYER, ids, build));
+            // NeXi2k: For anyone that finds this, apparently the XDefiant Dev team broke the 93R completely
+            // when they did the S3.1 patch that also fixed some other skill bugs such as assassins but
+            // also broke the 93R as the game reads the clip size as 30 bullets and reserve as 30 bullets
+            // even though the 93R is not able to be reloaded which indicates that they wanted to balance
+            // change the ultra to have 30 in the clip and 30 in reserve but never finished it which made
+            // the 93R now have 30 bullets less than intended. I may be wrong on this but without concrete
+            // data, the GS-Commando Ultra is basically way too long for how much you can shoot with it
+            // This part below changes it back that the clip size is 60 bullets and reserve is 0 bullets 
+            // which it was before the S3.1 patch and is now fixed. #AbsoluteCrunchMoment
+            frames.extend(events::announce(build, ids, &[skills::flash_shield::CLIP_SIZE_ATTRIBUTE]));
+            frames.extend(events::attribute_bonus(build, LOCAL_PLAYER, config.charge, skills::flash_shield::CLIP_SIZE_ATTRIBUTE,
+                config.sidearm.clip_bonus as f32, ids));
             frames.extend(inventory.activate_sidearm(build, LOCAL_PLAYER, config.sidearm.item, config.sidearm.ammo(), ids));
+            // --
             self.ultra_refill = None;
             self.ultimate_charge = config.charge;
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, config.charge, ids));
@@ -1337,6 +1369,7 @@ impl Abilities {
             frames.extend(field.stop(LOCAL_PLAYER, ids, build));
             self.shown.push(Shown::FieldStopped { instance: field.instance });
         }
+        self.log_shield_end("use-stopped", None, None, self.last_clock.0);
         if let Some(mut shield) = self.flash_shield.take() {
             frames.extend(skills::flash_shield::local_teardown(&mut shield, ids, build));
             self.shown.push(Shown::FieldStopped { instance: shield.instance });
@@ -1463,6 +1496,7 @@ impl Abilities {
     }
 
     pub fn stop_flash_shield(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        self.log_shield_end("stopped", None, Some(inventory), now);
         self.end_flash_shield(build, inventory, ids, Some(now))
     }
 
@@ -1473,6 +1507,7 @@ impl Abilities {
         let mut frames = Vec::new();
         if ends_ultimates {
             if let Some(field) = self.field { frames.extend(self.end_field(field, build, inventory, ids, now)); }
+            self.log_shield_end("disrupted", None, Some(inventory), now);
             if self.flash_shield.is_some() { frames.extend(self.end_flash_shield(build, inventory, ids, Some(now))); }
         }
         if self.equipped.is_some_and(|skill| ends_ultimates || skill.ability_cooldown().is_some()) {
@@ -1773,6 +1808,7 @@ impl Abilities {
             frames.extend(self.end_ability_field(build, inventory, ids, server_clock));
         }
         if self.flash_shield.is_some_and(|shield| shield.expired(server_clock)) {
+            self.log_shield_end("expired", None, Some(inventory), server_clock);
             frames.extend(self.end_flash_shield(build, inventory, ids, Some(server_clock)));
         } else if let Some(shield) = self.flash_shield.as_mut()
             && let Some(charge) = shield.update(server_clock)
@@ -1939,6 +1975,7 @@ impl Abilities {
             frames.extend(self.finish_ultimate(build, ids, now, true, sequence));
         }
         if self.flash_shield.is_some_and(|shield| !shield.allows_equip(item_type)) {
+            self.log_shield_end("weapon-switched", Some(item_type), Some(inventory), now);
             frames.extend(self.end_flash_shield(build, inventory, ids, Some(now)));
         }
         frames
@@ -3041,12 +3078,14 @@ mod tests {
             // Flash node trigger obeys 5 s cooldown.
             let nf = skills::NodeFinished { instance: req.instance, node: FLASH_SHOOT_LISTENER_NODE };
             // An aimed press fires the sidearm without flashing or spending the cooldown.
-            assert!(abilities.on_node_finished(build, nf, &ids, 20_900, true).is_empty());
+            // The graph gives an unanswered press up five seconds later and takes the shield down with it.
+            let answered = usize::from(build.flash_shield_wait_node.is_some());
+            assert_eq!(opcodes(&abilities.on_node_finished(build, nf, &ids, 20_900, true)).len(), answered);
             assert!(abilities.take_flash_shield_flashes().is_empty());
             let flash1 = abilities.on_node_finished(build, nf, &ids, 21_000, false);
             assert_eq!(opcodes(&flash1).len(), usize::from(build.flash_shield_wait_node.is_some()));
             assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
-            abilities.on_node_finished(build, nf, &ids, 25_999, false);
+            assert_eq!(opcodes(&abilities.on_node_finished(build, nf, &ids, 25_999, false)).len(), answered);
             assert_eq!(abilities.take_flash_shield_flashes().len(), 0);
             abilities.on_node_finished(build, nf, &ids, 26_000, false);
             assert_eq!(abilities.take_flash_shield_flashes().len(), 1);

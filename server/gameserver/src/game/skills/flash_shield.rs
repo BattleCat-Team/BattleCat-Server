@@ -1,6 +1,6 @@
 //! GSK's Flash Shield (`ultra005`) ultimate: held ballistic shield (`SI_SH_BAL_01`),
 //! cone flash charge (`WaitForSource("Server")` node `45690`, 5 s cooldown, 15 m / 80 deg cone),
-//! modified 93R sidearm (`clip 30`, `reserve 0`, `must_aim: true`), 70-damage shield bash melee,
+//! modified 93R sidearm (`clip 60`, `reserve 0`, `must_aim: true`), 70-damage shield bash melee,
 //! 2000 charge drain over 40 s, and teardown on expiry / weapon swap / death / Disrupt / Lockout.
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,9 @@ pub const LOOK_AT_SCRIPT: Id = Id { low: 0x5C42_1F5C_6226_0E31, high: 0x0002_FB2
 pub const BLIND_STATUS_ACTION: Id = Id { low: 0x8866_31C5_5AB4_D8DC, high: 0x0002_8184_F79E_B475 };
 pub const BLIND_STATUS_SCRIPT: Id = Id { low: 0x7778_69BC_5539_2334, high: 0x0000_5694_83DC_EB1E };
 
+/// Agent attribute `ClipSizeFinal`: the magazine size of the held weapon.
+pub const CLIP_SIZE_ATTRIBUTE: Id = Id { low: 0x43A2_C970_514C_1EC8, high: 0x0000_03D6_99BE_F7F3 };
+
 pub const FLASH_SHOOT_LISTENER_NODE: i32 = 45010;
 pub const FLASH_CAMERA_NODE: i32 = 738;
 
@@ -33,7 +36,8 @@ pub const DEFAULT_DURATION_MS: u64 = 40_000;
 pub const DEFAULT_CHARGE: i32 = 2000;
 pub const DEFAULT_BASH_DAMAGE: f32 = 70.0;
 pub const DEFAULT_SHIELD_HEALTH: f32 = 350_000.0;
-pub const DEFAULT_SIDEARM_CLIP: i32 = 30;
+pub const DEFAULT_SIDEARM_CLIP: i32 = 60;
+pub const DEFAULT_SIDEARM_CLIP_BONUS: i32 = 30;
 pub const DEFAULT_SIDEARM_RESERVE: i32 = 0;
 pub const DEFAULT_FLASH_COOLDOWN_MS: u64 = 5_000;
 pub const DEFAULT_FLASH_RANGE_M: f32 = 15.0;
@@ -72,6 +76,9 @@ pub struct FlashShieldSidearm {
     pub clip_size: i32,
     pub reserve: i32,
     pub must_aim: bool,
+    /// Rounds of `clip_size` that the weapon itself does not hold: the client needs them as a `ClipSizeFinal` bonus,
+    /// or the graph's `SetFullClipAmmo` and the HUD go by the weapon's own 30.
+    pub clip_bonus: i32,
 }
 
 impl Default for FlashShieldSidearm {
@@ -82,6 +89,7 @@ impl Default for FlashShieldSidearm {
             clip_size: DEFAULT_SIDEARM_CLIP,
             reserve: DEFAULT_SIDEARM_RESERVE,
             must_aim: true,
+            clip_bonus: DEFAULT_SIDEARM_CLIP_BONUS,
         }
     }
 }
@@ -380,6 +388,13 @@ impl FlashShield {
         self.instance == instance && (node == FLASH_SHOOT_LISTENER_NODE || Some(node) == build.flash_shield_wait_node)
     }
 
+    /// Answers a trigger press that does not flash. The graph waits for the server on every press, and the client ends
+    /// the whole graph when an answer takes longer than 5 s (`27e4250`). Only the listener's report counts, once per press.
+    pub fn refuse_flash(&self, build: &Build, actor: Id, reported: i32, ids: &IdTable) -> Vec<u8> {
+        if reported != FLASH_SHOOT_LISTENER_NODE { return Vec::new(); }
+        build.flash_shield_wait_node.map_or_else(Vec::new, |node| events::source_result(build, actor, self.instance, node, Some(false), ids))
+    }
+
     pub fn can_trigger_flash(&self, now: u64) -> bool {
         !self.expired(now) && now >= self.next_flash_at
     }
@@ -438,7 +453,13 @@ fn sample_curve(keys: &[[f32; 2]], x: f32) -> f32 {
 
 /// Convenience helper for local-player teardown when `abilities` clears an active Flash Shield.
 pub fn local_teardown(shield: &mut FlashShield, ids: &IdTable, build: &Build) -> Vec<u8> {
-    shield.teardown(LOCAL_PLAYER, ids, build)
+    let mut frames = shield.teardown(LOCAL_PLAYER, ids, build);
+    // The bonus counts for whatever weapon is held, so it leaves before the next one is drawn. A client that was never
+    // told about the attribute has no bonus to lose.
+    if ids.index(CLIP_SIZE_ATTRIBUTE).is_some() {
+        frames.extend(events::attribute_bonus(build, LOCAL_PLAYER, 0, CLIP_SIZE_ATTRIBUTE, 0., ids));
+    }
+    frames
 }
 
 #[cfg(test)]
@@ -565,6 +586,11 @@ mod tests {
             let down = local_teardown(&mut shield, &ids, build);
             assert_eq!(shield.shield_part(100), None);
             assert_eq!(opcodes(&down), [build.events.shield_state.unwrap(), build.events.skill_stop]);
+
+            // With the magazine bonus announced, the end of the shield takes it back.
+            ids.add(&[CLIP_SIZE_ATTRIBUTE]);
+            let down = local_teardown(&mut FlashShield::start(cfg, ITEM, instance, 0), &ids, build);
+            assert_eq!(opcodes(&down).last(), Some(&build.events.health_snapshot));
         }
     }
 }

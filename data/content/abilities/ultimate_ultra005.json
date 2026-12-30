@@ -21,7 +21,8 @@
     "sidearm": {
       "item": "5C421F5C6229DCDF0002D1944C456948",
       "weapon": "5C421F5C6229DD1E0002D1A4C4BD3D66",
-      "clipSize": 30,
+      "clipSize": 60,
+      "clipBonus": 30,
       "reserve": 0,
       "mustAim": true
     },
