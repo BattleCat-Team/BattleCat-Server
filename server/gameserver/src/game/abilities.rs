@@ -1975,6 +1975,8 @@ impl Abilities {
                 self.thrown = Some(request.echo.sequence);
                 if self.deployment_refill.is_some() || self.locked(server_clock) {
                     self.log_use(request, "refused-not-ready", server_clock);
+                    // Without an answer the client waits for this throw forever.
+                    frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
                     continue;
                 }
                 let instance = inventory.instance();
