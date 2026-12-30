@@ -94,7 +94,7 @@ function loadSettings(env = process.env) {
     proxyPort,
     pingPort: proxyPort + 1,
     proxyId: integer(env, "XD_PROXY_ID", 1, 0, 0xffffffff),
-    maxConnections: integer(env, "XD_PROXY_MAX_CONNECTIONS", 256, 8, 10000),
+    maxConnections: integer(env, "XD_PROXY_MAX_CONNECTIONS", 2048, 8, 10000),
     /// Hold the group play token in BC_WaitForModeStage so level_frontend streaming completes
     /// before BC_SwitchGameServerStage requests the next world load (see services/group.cjs).
     groupTokenDelayMs: integer(env, "XD_GROUP_TOKEN_RESPONSE_DELAY_MS", 0, 0, 20000),

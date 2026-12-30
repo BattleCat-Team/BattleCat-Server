@@ -76,7 +76,6 @@ const presenceTimer = setInterval(() => {
   catch (error) { log("presence-tick-error", { message: error?.message }); }
 }, 10000).unref();
 const secureContext = createSecureContext(settings.certDirectory);
-const connections = new Set();
 let sequence = 0;
 
 const roles = [
@@ -94,7 +93,8 @@ const servers = roles.map(([port, serve]) => listen({
   port,
   host: settings.listenAddress,
   secureContext,
-  connections,
+  // Isolate each port's socket table so ping/list bursts on 11006/11001 cannot lock out players on 11005.
+  connections: new Set(),
   maxConnections: settings.maxConnections,
   log,
   onSecure(socket) {

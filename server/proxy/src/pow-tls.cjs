@@ -46,6 +46,7 @@ function listen({ port, host, secureContext, connections, maxConnections, log, o
       return;
     }
     connections.add(socket);
+    socket.setKeepAlive(true, 15_000);
     socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.destroy());
     socket.on("close", () => connections.delete(socket));
     socket.on("error", (error) => log("socket-error", { ...peer, code: error.code }));
