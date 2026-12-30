@@ -2391,6 +2391,38 @@ mod tests {
     }
 
     #[test]
+    fn a_recalled_turret_makes_room_for_the_next_one() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        let captured = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        for (name, item, node, cooldown) in [("Scrap Turret", "657B1595593EA9AC000034C46FE37752", 25336, 40_000)] {
+            let mut request = captured.clone();
+            let mut inventory = Inventory::starting_at(request.item.low);
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            inventory.grant_skills(build, LOCAL_PLAYER, Id::from_guid(item).unwrap(), content::get().faction(5).unwrap().ultimate, &mut ids);
+            let mut abilities = Abilities::new(None);
+            let mut throw = |abilities: &mut Abilities, inventory: &mut Inventory, ids: &mut IdTable, now: u64| {
+                let frames = abilities.on_throws(build, inventory, std::slice::from_ref(&request), ids, now, request.input_clock as u64, request.origin);
+                request.echo.sequence += 1;
+                for id in request.object_ids.iter_mut().filter(|id| **id != Id::NULL) { id.low += 1; }
+                (abilities.take_uses()[0].outcome, frames)
+            };
+            assert_eq!(throw(&mut abilities, &mut inventory, &mut ids, 0).0, "accepted", "{name}");
+            abilities.tick(build, &mut inventory, &mut ids, 10_000, 0);
+            abilities.tick(build, &mut inventory, &mut ids, 10_001, 0);
+            let (outcome, answer) = throw(&mut abilities, &mut inventory, &mut ids, 11_000);
+            assert_eq!(outcome, "refused-not-ready");
+            assert!(!answer.is_empty(), "the client hears about a refused throw");
+            let recall = skills::NodeFinished { instance: abilities.deployment.unwrap().instance, node };
+            assert!(!abilities.recall_deployment(build, &mut inventory, recall, &mut ids, 12_000).unwrap().is_empty());
+            assert!(abilities.deployment.is_none());
+            assert_eq!(abilities.deployment_refill.unwrap().1, 12_000 + cooldown);
+            abilities.tick(build, &mut inventory, &mut ids, 12_000 + cooldown, 0);
+            assert_eq!(throw(&mut abilities, &mut inventory, &mut ids, 12_001 + cooldown).0, "accepted");
+        }
+    }
+
+    #[test]
     fn a_hijack_starts_the_owners_cooldown_once() {
         use crate::game::team::Team::{Alpha, Bravo};
         let build = season3();
