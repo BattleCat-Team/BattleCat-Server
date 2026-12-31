@@ -45,6 +45,7 @@ const HELP: &[&str] = &[
     "godmode <session|all> <on|off>: ignore gameplay damage",
     "ammo <session|all> <on|off>: reserve ammunition refills after every shot and reload",
     "botammo <session> <on|off>: the same for every bot in the session's match",
+    "addbots <session> <count>: add bots to the session's match, or remove them with a negative count; at most 64 players a team",
     "bots <session> <kit|unlimited|charge|refill|heal|health|spawn> [arguments]: run that player command on every bot in the session's match",
     "botctl <session> list | <all|alpha|bravo|conn|name> <mode|move|use|kit|unlimited|charge|refill|heal|health|spawn|godmode|kill> [args]: inspect or control bots in the session's match",
     "fastmatch <session>: shorten pregame phases and set a 60-minute debug match",

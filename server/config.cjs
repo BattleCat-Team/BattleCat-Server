@@ -130,7 +130,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   }
   const unlocks = parseUnlocks(environment.XD_UNLOCKS ?? unlocked.join(","));
   // [Developer] switches content the game files hold but never released; each is off by default.
-  const developerSwitches = { unreleasedstoreitems: ["UnreleasedStoreItems", "XD_UNRELEASED_STORE_ITEMS"] };
+  const developerSwitches = { unreleasedstoreitems: ["UnreleasedStoreItems", "XD_UNRELEASED_STORE_ITEMS"],
+    botcommands: ["BotCommands", "XD_BOT_COMMANDS"] };
   for (const key of Object.keys(developerValues))
     if (!developerSwitches[key]) throw new Error(`[Developer] ${key} is unknown: ${Object.values(developerSwitches).map(([name]) => name).join(", ")}`);
   const developerSwitch = (key) => {
@@ -139,7 +140,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     if (!/^(true|false)$/i.test(setting)) throw new Error(`[Developer] ${name} must be true or false`);
     return setting.toLowerCase() === "true";
   };
-  const developer = Object.freeze({ unreleasedStoreItems: developerSwitch("unreleasedstoreitems") });
+  const developer = Object.freeze({ unreleasedStoreItems: developerSwitch("unreleasedstoreitems"),
+    botCommands: developerSwitch("botcommands") });
   const fedValue = (name, env, fallback) => environment[env] ?? federationValues[name.toLowerCase()] ?? fallback;
   const fedFlag = (name, env, fallback) => {
     const setting = String(fedValue(name, env, fallback)).toLowerCase();
@@ -376,6 +378,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     DISCORD_MAX_USERNAME_CHANGES: String(settings.discord.maxUsernameChanges),
     XD_ALLOWED_BUILDS: settings.allowedBuilds.join(","),
     XD_UNLOCKS: settings.unlocks.join(","),
+    XD_BOT_COMMANDS: String(settings.developer.botCommands),
     XD_UNRELEASED_STORE_ITEMS: String(settings.developer.unreleasedStoreItems),
     SERVER_NAME: settings.name,
     PUBLIC_BACKEND_URL: settings.publicBackendUrl,

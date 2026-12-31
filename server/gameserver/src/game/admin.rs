@@ -68,6 +68,8 @@ pub enum Command {
     BotAmmo(bool),
     /// A player command (kit, unlimited, charge, refill, heal, health, spawn) run on every bot of the session's match.
     Bots(Box<Command>),
+    /// Adds this many bots to the session's match, or removes them if negative.
+    AddBots(i32),
     /// Inspect or control one or more bots in the session's match.
     BotControl { target: BotTarget, action: BotAction },
     /// Faction, ability and optionally weapons or gadget (`none` removes it); respawns the player.
@@ -107,6 +109,12 @@ impl Command {
             ("ammo", ["off"]) => Self::InfiniteAmmo(false),
             ("botammo", ["on"]) => Self::BotAmmo(true),
             ("botammo", ["off"]) => Self::BotAmmo(false),
+            ("addbots", [change]) => {
+                let most = 2 * super::match_world::TEAM_LIMIT as i32;
+                let change = change.parse::<i32>().ok().filter(|change| *change != 0 && (-most..=most).contains(change))
+                    .with_context(|| format!("addbots takes a whole number from -{most} to {most}, not 0"))?;
+                Self::AddBots(change)
+            }
             ("bots", [verb, args @ ..]) => {
                 let command = Self::parse(verb, args)?.with_context(|| format!("unknown command {verb:?}; see help"))?;
                 ensure!(matches!(command, Self::Kit { .. } | Self::Unlimited(_) | Self::Charge(_) | Self::Refill | Self::Heal | Self::Health(_) | Self::Spawn(_)),
@@ -205,7 +213,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "ammo" | "botammo" | "bots" | "botctl" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "ammo" | "botammo" | "addbots" | "bots" | "botctl" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -312,7 +320,7 @@ impl Member {
         }
         let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
-            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) | Command::Bots(_) | Command::BotControl { .. } => unreachable!("the instance handles world commands"),
+            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) | Command::AddBots(_) | Command::Bots(_) | Command::BotControl { .. } => unreachable!("the instance handles world commands"),
             Command::FastMatch => bail!("fastmatch requires a match world"),
             Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
             Command::InfiniteAmmo(enabled) => practice.player.set_infinite_ammo(build, *enabled, ids),
@@ -407,6 +415,13 @@ mod tests {
         let mut reader = FrameReader::default();
         reader.push(frames);
         std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect()
+    }
+
+    #[test]
+    fn bots_are_added_and_removed_by_a_signed_count() {
+        assert_eq!(Command::parse("addbots", &["1"]).unwrap(), Some(Command::AddBots(1)));
+        assert_eq!(Command::parse("addbots", &["-128"]).unwrap(), Some(Command::AddBots(-128)));
+        for args in [&[][..], &["0"], &["129"], &["x"], &["1", "2"]] { assert!(Command::parse("addbots", args).is_err(), "{args:?}"); }
     }
 
     #[test]

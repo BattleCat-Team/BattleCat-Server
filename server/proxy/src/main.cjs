@@ -15,6 +15,8 @@ const { Matchmaking } = require("./matchmaking.cjs");
 const { MatchAllocations } = require("./match-allocation.cjs");
 const { Playlists } = require("./playlists.cjs");
 const { Chat } = require("./services/chat.cjs");
+const { createBotCommands } = require("./services/bot-commands.cjs");
+const { askConsole } = require("./p2p/gateway.cjs");
 const { playerHandoff } = require("./services/group.cjs");
 const { refreshProfilePresence } = require("./services/profile-cache.cjs");
 
@@ -25,7 +27,8 @@ const authority = createGameAuthority(settings.authDirectory);
 // Session tokens outlive the login connection; services on later connections use them.
 const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
   profileChannels: new Set(), groupData: new Map() };
-state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches, logChat: chatLog });
+state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches, logChat: chatLog,
+  changeBots: settings.botCommandConsole && createBotCommands(line => askConsole(settings.botCommandConsole, line)) });
 state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"), path.join(settings.authDirectory, "synced-playlists.ini"));
 state.hosting = {
   dedicated: settings.dedicated,
