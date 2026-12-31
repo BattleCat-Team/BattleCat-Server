@@ -1448,7 +1448,7 @@ impl Abilities {
 
     /// Re-syncs the ability's cooldown/ammo state after a respawn so a device destroyed while the owner was dead
     /// never leaves the ability permanently disabled on the client.
-    pub fn sync_ability_on_respawn(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+    pub fn sync_ability_on_respawn(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, now: u64) -> Vec<u8> {
         let Some((item, _)) = inventory.ability() else { return Vec::new() };
         if self.withheld { return Vec::new(); }
         let Some((refill_item, at)) = self.deployment_refill.filter(|&(refill_item, at)| refill_item == item && at != u64::MAX) else {
@@ -1461,6 +1461,8 @@ impl Abilities {
                 && let Some((_, mechanic)) = granted_item(build, inventory)
                 && let Some(script) = mechanic.equip_script()
             {
+                // A thrown object that was gone before its impact graph ran never announced the script.
+                frames.extend(events::announce(build, ids, &[script]));
                 frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script,
                     (at - now) as f32 / 1000., ids).unwrap_or_default());
             }
@@ -2912,6 +2914,28 @@ mod tests {
             assert!(!abilities.flash_shield_active(80_000));
             assert!(!inventory.has_sidearm());
         }
+    }
+
+    #[test]
+    fn a_respawn_during_the_cooldown_announces_the_script_it_names() {
+        // A Shuriken that hits someone is gone before its impact graph announces the equip script. Naming the script
+        // to a client without it ended the whole match.
+        let build = season3();
+        let (item, thrown) = content::get().factions.values().flat_map(|faction| faction.abilities.iter().copied()).find_map(|item| match content::get().ability(item)?.mechanic {
+            Some(Mechanic::ThrownScript(thrown)) if thrown.direct_damage.is_some() => Some((item, thrown)),
+            _ => None,
+        }).expect("the Shuriken");
+        let mut inventory = Inventory::starting_at(0x9000);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.grant(build, LOCAL_PLAYER, &content::get().loadouts[0], &mut ids).unwrap();
+        inventory.grant_skills(build, LOCAL_PLAYER, item, content::get().factions.values().next().unwrap().ultimate, &mut ids);
+        let mut abilities = Abilities::new(None);
+        abilities.deployment_refill = Some((inventory.ability().unwrap().0, 9_000));
+        assert!(ids.index(thrown.equip_script).is_none());
+        let frames = abilities.sync_ability_on_respawn(build, &mut inventory, &mut ids, 4_000);
+        assert!(ids.index(thrown.equip_script).is_some());
+        assert!(opcodes(&frames).contains(&build.events.health_snapshot));
     }
 
     #[test]

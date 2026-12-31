@@ -403,7 +403,7 @@ impl Matches {
                     ui.end_row();
                     ui.label("Player limit");
                     egui::ComboBox::from_id_salt("match-capacity").width(220.0).selected_text(self.capacity.to_string()).show_ui(ui, |ui| {
-                        for capacity in [2, 4, 6, 8, 10, 12] { ui.selectable_value(&mut self.capacity, capacity, capacity.to_string()); }
+                        for capacity in [2, 4, 6, 8, 10, 12, 16, 20, 24] { ui.selectable_value(&mut self.capacity, capacity, capacity.to_string()); }
                     });
                     ui.end_row();
                 });

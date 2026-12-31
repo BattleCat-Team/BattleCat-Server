@@ -32,6 +32,9 @@ pub struct Placement {
 
 fn searched() -> bool { true }
 
+/// The most players of one team, bots included. With more than about 50 bots the server falls behind its tick rate.
+pub const TEAM_LIMIT: usize = 12;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
     pub id: Id,
@@ -69,7 +72,7 @@ impl Plan {
         ensure!(crate::tickets::profile_id(&placement.id) && placement.id.len() == 36, "invalid match ID");
         let id = Id::from_guid(&placement.id.replace('-', ""))?;
         ensure!(id == signed_id && id != Id::NULL, "the assignment does not match the signed destination");
-        ensure!((2..=12).contains(&placement.capacity) && placement.capacity.is_multiple_of(2)
+        ensure!((2..=2 * TEAM_LIMIT).contains(&placement.capacity) && placement.capacity.is_multiple_of(2)
             && placement.team < 2 && placement.slot < placement.capacity / 2
             && (1..=placement.capacity).contains(&placement.roster_size), "invalid match team placement");
         if let Some(sizes) = placement.roster_team_sizes {
@@ -88,8 +91,9 @@ impl Plan {
             && (rules.trophy.is_none() || loading.team_elimination.is_some())
             && (rules.bomb.is_none() || loading.bomb.is_some()), "the map's objectives are not reconstructed");
         let team = if placement.team == 0 { Team::Alpha } else { Team::Bravo };
-        let spawn = loading.spawns.get(mode.base()).context("the mode's initial spawns are not reconstructed")?
-            [usize::from(team != first_attacker(rules))][placement.slot];
+        let spawns = &loading.spawns.get(mode.base()).context("the mode's initial spawns are not reconstructed")?
+            [usize::from(team != first_attacker(rules))];
+        let spawn = spawns[placement.slot % spawns.len()];
         // With one life per round players respawn only at their initial spawns.
         let respawns = if rules.one_life() { &[][..] } else {
             loading.respawns.get(mode.base()).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
@@ -104,9 +108,10 @@ impl Plan {
             team, slot: placement.slot, spawn, respawns })
     }
 
-    /// The initial spawn in a team's assigned sector for the round.
+    /// The initial spawn in a team's assigned sector for the round. Maps have places for six; larger teams share them.
     pub fn round_spawn(&self, first_sector: bool, slot: usize) -> Spawn {
-        self.loading.spawns[self.mode.base()][usize::from(!first_sector)][slot]
+        let spawns = &self.loading.spawns[self.mode.base()][usize::from(!first_sector)];
+        spawns[slot % spawns.len()]
     }
 
     /// The playlist MatchInfo names. The client looks it up in its catalog for the team layout and, in S3's
@@ -131,6 +136,7 @@ impl Plan {
     }
 
     fn teams(&self) -> [TeamLayout<'static>; 2] {
+        // Bots that were added beyond it do not count.
         let capacity = (self.capacity / 2) as i32;
         [TeamLayout { name: "Alpha", capacity, bots: &[] }, TeamLayout { name: "Bravo", capacity, bots: &[] }]
     }

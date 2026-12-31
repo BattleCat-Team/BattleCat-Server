@@ -56,6 +56,9 @@ const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
 /// own, the range's and admin stand-ins.
 const FIRST_REMOTE: u64 = 0x3_0000;
+/// The packets (`netcode`) keep the movement of 32 soldiers apart. Later soldiers move by the stream, as they do for
+/// clients without packets.
+const PACKED_SOLDIERS: u64 = 32;
 /// Plausibility bounds for a reported hit on a player, in metres: the muzzle from the shooter's
 /// position and the impact from the victim's, both as the server last received them.
 const MUZZLE_TOLERANCE: f32 = 4.;
@@ -587,7 +590,8 @@ impl Seat {
 
     /// Sends an event about another player's soldier, which that soldier's movement must not overtake.
     fn send_about(&self, name: &'static str, frames: Vec<u8>, note: impl FnOnce(u32) -> Note, soldier: Id, log: &EventLog) -> bool {
-        let note = self.member.ids.index(soldier).map(note);
+        let packed = soldier.low < FIRST_REMOTE + PACKED_SOLDIERS;
+        let note = self.member.ids.index(soldier).filter(|_| packed).map(note);
         self.deliver((name, Frames { note, ..frames.into() }), log)
     }
 
@@ -611,6 +615,8 @@ struct Instance {
     first_blood: bool,
     members: Vec<Seat>,
     next_slot: u64,
+    /// How many players each team should have, once the host added or removed bots; otherwise half the match's capacity.
+    team_sizes: Option<[usize; 2]>,
     /// The bots' shared roam goals once bots fill the match.
     roam: Option<super::bots::LazyRoam>,
     zone_control: Option<super::zone_control::ZoneControl>,
@@ -633,7 +639,7 @@ impl Instance {
     fn new(id: u64, plan: Option<super::match_world::Plan>, members: Vec<Seat>, tick: Duration, status: Arc<Mutex<Status>>, log: EventLog,
         instances: Arc<Instances>) -> Self {
         let (rules, loading) = (plan.map(|plan| plan.rules), plan.map(|plan| plan.loading));
-        Self { id, first_blood: false, next_slot: members.iter().map(|seat| seat.slot + 1).max().unwrap_or(0), members, roam: None,
+        Self { id, first_blood: false, next_slot: members.iter().map(|seat| seat.slot + 1).max().unwrap_or(0), members, team_sizes: None, roam: None,
             match_flow: plan.map(|plan| super::match_world::Flow::new(plan, crate::game::time::now())),
             zone_control: rules.filter(|rules| rules.attack_defend && rules.escort.is_none())
                 .and_then(|_| Some(super::zone_control::ZoneControl::new(loading?.zone_control.as_ref()?))),
@@ -758,7 +764,8 @@ impl Instance {
         let mut bytes = 0;
         for seat in &self.members {
             let member = &seat.member;
-            if !member.ready || member.world.kind == WorldKind::Menu { continue; }
+            // Nobody reads what a bot is sent.
+            if !member.ready || member.brain.is_some() || member.world.kind == WorldKind::Menu { continue; }
             let mut frames = team::message(member.build, LOCAL_PLAYER, member.team, &member.ids);
             if let Some(deployment) = member.gameplay.as_ref().and_then(|practice| practice.player.abilities.deployment)
                 .and_then(|deployment| deployment.created()) {
@@ -791,7 +798,7 @@ impl Instance {
         }).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
-            if !member.ready || member.gameplay.is_none() { continue; }
+            if !member.ready || member.brain.is_some() || member.gameplay.is_none() { continue; }
             let entries = roster.iter()
                 .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted, ping)| super::match_roster::Entry {
                     entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
@@ -1887,6 +1894,7 @@ impl Instance {
                 }
                 Ok(json!({"instance": self.id, "bots": count, "infiniteAmmo": enabled}))
             }
+            admin::Command::AddBots(change) => self.change_bots(change),
             admin::Command::Bots(command) => {
                 // A bot has no client: its own replies are dropped, and observers follow its respawn and kit as usual.
                 let mut bots = Vec::new();
@@ -3207,7 +3215,8 @@ impl Instance {
             let entity = remote.entity;
             let mut next = remote.playback;
             let Some(played) = view.play(&mut next) else { continue };
-            match remote_player::relayed_frames(seat.member.build, entity, &played, &mut seat.member.ids, seat.member.packets) {
+            let packets = seat.member.packets && entity.low < FIRST_REMOTE + PACKED_SOLDIERS;
+            match remote_player::relayed_frames(seat.member.build, entity, &played, &mut seat.member.ids, packets) {
                 Ok(frames) => {
                     remote.playback = next;
                     seat.deliver(("remote-input", frames), log);
@@ -3367,7 +3376,7 @@ impl Instance {
                                     "error": format!("{error:#}")})),
                             }
                         }
-                        log.event("remote-player-shown", json!({"conn": seat.member.conn(), "other": other.conn, "entity": entity.to_guid()}));
+                        if human { log.event("remote-player-shown", json!({"conn": seat.member.conn(), "other": other.conn, "entity": entity.to_guid()})); }
                         seat.send_about("remote-player", frames, |soldier| Note::Creates(soldier, other.sequence), entity, log);
                     }
                     Err(error) => {
@@ -4576,27 +4585,86 @@ impl Instance {
         let Some((build, plan)) = self.members.iter().find(|seat| seat.member.brain.is_none())
             .and_then(|seat| Some((seat.member.build, seat.member.match_plan()?))) else { return };
         let before = self.members.len();
+        let sizes = self.team_sizes.unwrap_or([plan.capacity / 2; 2]);
         for team in [team::Team::Alpha, team::Team::Bravo] {
-            let slots: Vec<usize> = self.members.iter().filter(|seat| seat.member.team == Some(team))
-                .filter_map(|seat| Some(seat.member.match_plan()?.slot)).collect();
-            let missing = (plan.capacity / 2).saturating_sub(slots.len());
-            for slot in (0..plan.capacity / 2).filter(|slot| !slots.contains(slot)).take(missing) {
-                let mut roster = super::bots::Roster::of(self.members.iter().map(|seat| &seat.member));
-                match super::bots::member(build, plan, slot * 2 + team as usize, difficulty, false, &mut roster, self.log.clone()) {
-                    Ok(mut member) => {
-                        self.log.event("bot-refilled", json!({"instance": self.id, "conn": member.conn(), "team": team,
-                            "name": member.admission.player.name}));
-                        member.match_state(&snapshot);
-                        if let Some(rules) = flow.round_rules() { member.enter_round(rules, member.team == Some(flow.attacker())); }
-                        let (outgoing, _) = channel(1);
-                        self.members.push(Seat { member, outgoing, slot: self.next_slot });
-                        self.next_slot += 1;
-                    }
-                    Err(error) => self.log.event("bot-failed", json!({"instance": self.id, "error": format!("{error:#}")})),
+            for _ in self.team_size(team)..sizes[team as usize] {
+                if let Err(error) = self.add_bot("bot-refilled", build, plan, team, difficulty) {
+                    self.log.event("bot-failed", json!({"instance": self.id, "error": format!("{error:#}")}));
                 }
             }
         }
         if self.members.len() > before { self.balance_bots(); }
+    }
+
+    fn team_size(&self, team: team::Team) -> usize { self.members.iter().filter(|seat| seat.member.team == Some(team)).count() }
+
+    /// Lets a bot join the running match in the team's first free slot.
+    fn add_bot(&mut self, event: &'static str, build: &'static crate::build::Build, plan: super::match_world::Plan, team: team::Team,
+        difficulty: super::bots::Preset) -> anyhow::Result<()> {
+        let flow = self.match_flow.as_ref().context("bots play matches")?;
+        let slots: Vec<usize> = self.members.iter().filter(|seat| seat.member.team == Some(team))
+            .filter_map(|seat| Some(seat.member.match_plan()?.slot)).collect();
+        let slot = (0..).find(|slot| !slots.contains(slot)).expect("a free slot");
+        let mut roster = super::bots::Roster::of(self.members.iter().map(|seat| &seat.member));
+        let mut member = super::bots::member(build, plan, slot * 2 + team as usize, difficulty, false, &mut roster, self.log.clone())?;
+        self.log.event(event, json!({"instance": self.id, "conn": member.conn(), "team": team, "name": member.admission.player.name}));
+        member.match_state(&flow.current(crate::game::time::now()));
+        if let Some(rules) = flow.round_rules() { member.enter_round(rules, member.team == Some(flow.attacker())); }
+        // Bots send nothing; their seat's queue stays unused.
+        let (outgoing, _) = channel(1);
+        self.members.push(Seat { member, outgoing, slot: self.next_slot });
+        self.next_slot += 1;
+        Ok(())
+    }
+
+    /// Adds `change` bots to the smaller team each, or removes them from the larger one, and keeps the teams at that size.
+    /// Stops early at the limits; the answer tells how many bots and players the match has now.
+    fn change_bots(&mut self, change: i32) -> anyhow::Result<Value> {
+        use super::match_info::GameModeState::*;
+        use super::match_world::TEAM_LIMIT;
+        use team::Team::{Alpha, Bravo};
+        let (build, plan) = self.members.iter().find(|seat| seat.member.brain.is_none())
+            .and_then(|seat| Some((seat.member.build, seat.member.match_plan()?))).context("no player in this match")?;
+        let mut changed = 0;
+        if change > 0 {
+            ensure!(super::bots::supported(build), "this build has no bots");
+            let flow = self.match_flow.as_ref().context("bots play matches")?;
+            let state = flow.current(crate::game::time::now()).state;
+            ensure!(!flow.in_post_game() && !matches!(state, PostRoundLogic | RoundEnd), "bots cannot join while the round is over");
+            // A new bot has no respawn to start from there.
+            ensure!(!flow.elimination() || !matches!(state, InGame), "bots cannot join a running round of a mode without respawns");
+            if self.roam.is_none() { self.roam = Some(super::bots::LazyRoam::start(build, plan)); }
+            let difficulty = self.instances.bots.unwrap_or(super::bots::Preset::Random);
+            while changed < change {
+                let team = if self.team_size(Bravo) < self.team_size(Alpha) { Bravo } else { Alpha };
+                if self.team_size(team) >= TEAM_LIMIT { break; }
+                self.add_bot("bot-added", build, plan, team, difficulty)?;
+                changed += 1;
+            }
+        } else {
+            while changed > change && self.remove_bot() { changed -= 1; }
+        }
+        self.team_sizes = Some([Alpha, Bravo].map(|team| self.team_size(team)));
+        if changed != 0 { self.balance_bots(); }
+        let bots = self.members.iter().filter(|seat| seat.member.brain.is_some()).count();
+        Ok(json!({"instance": self.id, "changed": changed, "bots": bots, "players": self.members.len() - bots,
+            "alpha": self.team_size(Alpha), "bravo": self.team_size(Bravo), "teamLimit": TEAM_LIMIT}))
+    }
+
+    /// Removes a bot of the larger team, a dead one or the one with the lowest score. False if there are no bots.
+    fn remove_bot(&mut self) -> bool {
+        let sizes = [team::Team::Alpha, team::Team::Bravo].map(|team| self.team_size(team));
+        let Some(index) = self.members.iter().enumerate().filter(|(_, seat)| seat.member.brain.is_some()).min_by_key(|(_, seat)| {
+            let member = &seat.member;
+            let size = member.team.map_or(0, |team| sizes[team as usize]);
+            (std::cmp::Reverse(size), std::cmp::Reverse(member.team.map(|team| team as usize)),
+                member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive()), member.stats.score)
+        }).map(|(index, _)| index) else { return false };
+        let removed = self.members.remove(index).member;
+        self.log.event("bot-removed", json!({"instance": self.id, "conn": removed.conn(), "team": removed.team,
+            "name": removed.admission.player.name}));
+        self.forget_member(removed.conn(), departure(&removed), false);
+        true
     }
 
     /// Keeps each ability to one player of a team, where the mode limits them: bots give way to players, and who asks
@@ -4771,7 +4839,9 @@ impl Instance {
     /// Evicts one bot (preferring a dead or lowest-scoring bot on `team`) when a real player takes its place.
     /// Players of the starting roster join after the bots too, but their seats were left open.
     fn replace_bot_for_late_join(&mut self, joined_conn: usize, team: Option<team::Team>, capacity: usize) {
-        if self.members.iter().filter(|seat| seat.member.team == team).count() <= capacity / 2 { return; }
+        let sizes = self.team_sizes.unwrap_or([capacity / 2; 2]);
+        if team.is_none_or(|team| self.team_size(team) <= sizes[team as usize]) { return; }
+        let capacity = sizes.iter().sum::<usize>();
         let pick = |same_team: bool| -> Option<usize> {
             self.members.iter().enumerate()
                 .filter(|(_, seat)| seat.member.brain.is_some() && (!same_team || seat.member.team == team))
@@ -9269,6 +9339,58 @@ mod tests {
         }
         let names: std::collections::HashSet<_> = instance.members.iter().map(|seat| seat.member.admission.player.name.clone()).collect();
         assert_eq!(names.len(), instance.members.len(), "every bot has its own name");
+    }
+
+    #[tokio::test]
+    async fn bots_can_be_added_up_to_the_limit_and_removed_again() {
+        use super::super::{bots, match_info::GameModeState, match_world};
+
+        let build = crate::build::season3();
+        crate::game::time::start_virtual();
+        let log = log("bots-added-and-removed");
+        let plan = match_world::Plan { roster_size: 1, roster_team_sizes: Some([1, 0]), ..match_world::test_plan(build, 1, 0, 0, 12) };
+        let mut host = playing_for(1, build, &log).with_match(plan);
+        host.gameplay.as_mut().unwrap().player.phase = super::super::player::Phase::Playing;
+        let (outgoing, mut queue) = channel(65536);
+        let now = crate::game::time::now();
+        let mut flow = match_world::Flow::new(plan, now - Duration::from_secs(56));
+        flow.tick(now - Duration::from_secs(56), 1);
+        assert_eq!(flow.tick(now, 1).last().unwrap().state, GameModeState::InGame);
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(bots::Preset::Random)));
+        let mut instance = instance(WorldKind::Match, Some(flow), vec![Seat { member: host, outgoing, slot: 0 }], &log);
+        instance.instances = instances;
+        instance.fill_bots(build, plan);
+        let change = |instance: &mut Instance, change: i32| {
+            let (answer, mut reply) = oneshot::channel();
+            instance.handle(Input::Admin { conn: 1, command: admin::Command::AddBots(change), answer });
+            let answer = reply.try_recv().unwrap().unwrap();
+            // The match keeps the size it was given.
+            instance.refill_bots(crate::game::time::now());
+            assert_eq!(answer["bots"].as_u64().unwrap() as usize + 1, instance.members.len());
+            ["changed", "bots", "alpha", "bravo"].map(|key| answer[key].as_i64().unwrap())
+        };
+        assert_eq!(change(&mut instance, 1), [1, 12, 7, 6]);
+        assert_eq!(change(&mut instance, 1), [1, 13, 7, 7]);
+        assert_eq!(change(&mut instance, -1), [-1, 12, 7, 6]);
+        assert_eq!(change(&mut instance, 128), [11, 23, 12, 12], "up to the limit");
+        assert_eq!(change(&mut instance, 1), [0, 23, 12, 12]);
+        let names: std::collections::HashSet<_> = instance.members.iter().map(|seat| seat.member.admission.player.name.clone()).collect();
+        assert_eq!(names.len(), 24, "every bot has its own name");
+        // Bots choose their kit and spawn within a few seconds.
+        for _ in 0..150 {
+            crate::game::time::advance(Duration::from_millis(33));
+            instance.on_tick();
+            if instance.members[0].member.remotes.len() == 23 { break; }
+        }
+        assert_eq!(instance.members[0].member.remotes.len(), 23);
+        let mut shown = [0; 2];
+        while let Ok((name, frames)) = queue.try_recv() {
+            if name == "remote-player" { shown[usize::from(matches!(frames.note, Some(Note::Creates(..))))] += 1; }
+        }
+        let packed = instance.members.iter().skip(1).filter(|seat| seat.slot < PACKED_SOLDIERS).count();
+        assert_eq!(shown, [23 - packed, packed], "the packets have places for the first soldiers only");
+        assert_eq!(change(&mut instance, -128), [-23, 0, 1, 0]);
+        assert!(instance.members[0].member.remotes.is_empty());
     }
 
     #[tokio::test]

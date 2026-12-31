@@ -2,7 +2,7 @@
 // Channel-owned waiting lobbies and server-authoritative map ballots.
 const { randomUUID, randomInt } = require("node:crypto");
 const { packet, varint } = require("./wire.cjs");
-const { CATALOGS, nativeGuid, playableModes, isDisabled } = require("./match-catalog.cjs");
+const { CATALOGS, MAX_PLAYERS, nativeGuid, playableModes, isDisabled } = require("./match-catalog.cjs");
 
 const { Ballot, candidates } = require("./ballot.cjs");
 const { placeTeams } = require("./team-placement.cjs");
@@ -75,8 +75,8 @@ class Matchmaking {
     const mode = catalog.modes.find(mode => mode.key === modeKey);
     const map = catalog.maps.find(map => map.key === mapKey);
     if (!mode || !map || !map.modes.includes(modeKey)) throw Error("Incompatible map and mode");
-    if (!Number.isInteger(capacity) || capacity < 2 || capacity > 12 || capacity % 2)
-      throw Error("Capacity must be an even number from 2 to 12");
+    if (!Number.isInteger(capacity) || capacity < 2 || capacity > MAX_PLAYERS || capacity % 2)
+      throw Error(`Capacity must be an even number from 2 to ${MAX_PLAYERS}`);
     return { mode: mode.key, map: map.key, capacity };
   }
 

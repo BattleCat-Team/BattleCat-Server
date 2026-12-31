@@ -3,6 +3,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DATA_DIRECTORY, BUILDS } = require("../../backend/src/build-policy.cjs");
 
+/// The most players of a match, twice the game server's limit of a team.
+const MAX_PLAYERS = 24;
+
 function nativeGuid(id) {
   const bytes = Buffer.alloc(16);
   bytes.writeBigUInt64LE(BigInt(`0x${id.slice(0, 16)}`));
@@ -62,7 +65,7 @@ function readCatalog(build) {
     if (!key(list.key) || !label(list.name) || !guid(list.id) || !guid(list.label) ||
         !Number.isInteger(list.labelVersion) || ![3, 6, 7].includes(list.screen) ||
         !Number.isInteger(list.minimumPlayers) || !Number.isInteger(list.maximumPlayers) ||
-        list.minimumPlayers < 2 || list.maximumPlayers > (list.screen === 6 ? 6 : 12) ||
+        list.minimumPlayers < 2 || list.maximumPlayers > (list.screen === 6 ? 6 : MAX_PLAYERS) ||
         list.minimumPlayers > list.maximumPlayers || list.maximumPlayers % 2 ||
         !list.modes.length || list.modes.some(mode => !modes.has(mode)) ||
         !list.maps.length || list.maps.some(map => !maps.has(map))) throw Error(`Invalid playlist for ${build.name}`);
@@ -100,4 +103,4 @@ function playableModes(catalog, map) {
   });
 }
 
-module.exports = { CATALOGS, nativeGuid, objectivesReady, modeSpawns, playableModes, isDisabled };
+module.exports = { CATALOGS, MAX_PLAYERS, nativeGuid, objectivesReady, modeSpawns, playableModes, isDisabled };

@@ -84,6 +84,9 @@ const NEWCOMER_RATING: u32 = 150;
 /// The most steps of difficulty between the average bots of the two teams.
 const MAX_TIER_GAP: f32 = 1.;
 
+/// Larger teams keep the difficulties their bots were made with.
+const LARGEST_BALANCED_TEAM: usize = 12;
+
 /// Whether a team may have this mix of bots: several are never all weak or all strong.
 fn varied(mix: [usize; 3]) -> bool {
     let bots = mix.iter().sum::<usize>();
@@ -137,6 +140,8 @@ pub fn balance<'a>(members: impl Iterator<Item = &'a mut Member>) -> bool {
             None => players[team] += rating as f32,
         }
     }
+    // Every mix of one team is compared with every mix of the other.
+    if brains.iter().any(|brains| brains.len() > LARGEST_BALANCED_TEAM) { return false; }
     let wanted = balanced(players, [brains[0].len(), brains[1].len()]);
     let mut changed = false;
     for (brains, mut open) in brains.into_iter().zip(wanted) {
@@ -186,6 +191,13 @@ struct Pick {
     name: usize,
     index: Result<usize, usize>,
     look: &'static content::BotLook,
+}
+
+/// Those of the first `count` indices that `used` holds least often.
+fn least_used(count: usize, used: &[usize]) -> Vec<usize> {
+    let uses = |index: usize| used.iter().filter(|&&other| other == index).count();
+    let least = (0..count).map(uses).min().unwrap_or(0);
+    (0..count).filter(|&index| uses(index) == least).collect()
 }
 
 impl Roster {
@@ -241,12 +253,12 @@ impl Roster {
     }
 
     /// A distinct hero for an all-bot team, otherwise an ally look.
-    /// Every bot on both teams takes a unique `[BOT] <name>` from `bots.json`.
+    /// Every bot on both teams takes a unique `[BOT] <name>` from `bots.json`, as long as there are enough.
     fn pick(&mut self, team: usize, heroes: bool, brain: &mut Brain) -> anyhow::Result<Pick> {
         let bots = &content::get().bots;
         let allies = &bots.allies;
-        let names: Vec<usize> = (0..allies.names.len()).filter(|name| !self.names.contains(name)).collect();
-        anyhow::ensure!(!names.is_empty(), "the bot allies have no name left");
+        let names = least_used(allies.names.len(), &self.names);
+        anyhow::ensure!(!names.is_empty(), "the bot allies have no names");
         let name = names[brain.pick(names.len())];
         let open: Vec<usize> = (0..bots.heroes.len()).filter(|hero| heroes && !self.heroes[team].contains(hero)).collect();
         if !open.is_empty() {
@@ -256,9 +268,11 @@ impl Roster {
             let hero = &bots.heroes[index];
             return Ok(Pick { name, index: Ok(index), look: &hero.look });
         }
-        let looks: Vec<usize> = (0..allies.profiles.len())
+        let mut looks: Vec<usize> = (0..allies.profiles.len())
             .filter(|look| self.looks[team].iter().filter(|used| *used == look).count() < allies.max_per_team).collect();
-        anyhow::ensure!(!looks.is_empty(), "the bot allies have no look left");
+        // Teams larger than the looks allow use them more often.
+        if looks.is_empty() { looks = least_used(allies.profiles.len(), &self.looks[team]); }
+        anyhow::ensure!(!looks.is_empty(), "the bot allies have no looks");
         let look = looks[brain.pick(looks.len())];
         self.looks[team].push(look);
         self.names.push(name);
@@ -276,8 +290,8 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     let side = if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo };
     // The first sector belongs to the side that attacks first, which is Bravo in Defuse.
     let sector = usize::from(side != super::match_world::first_attacker(plan.rules));
-    let spawn = plan.loading.spawns.get(plan.mode.base()).context("the mode's initial spawns are not reconstructed")?[sector]
-        .get(index / 2).copied().context("the bot's slot has no spawn")?;
+    let spawns = &plan.loading.spawns.get(plan.mode.base()).context("the mode's initial spawns are not reconstructed")?[sector];
+    let spawn = *spawns.get(index / 2 % spawns.len().max(1)).context("the mode has no initial spawns")?;
     let plan = Plan { team: side, slot: index / 2, spawn, ..plan };
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
@@ -286,9 +300,14 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     let mut brain = Brain::new(difficulty, seed);
     let pick = roster.pick(team, heroes, &mut brain)?;
     let look = pick.look;
+    let name = bots.name(pick.name);
+    let name = match roster.names.iter().filter(|&&other| other == pick.name).count() {
+        0 | 1 => name.to_owned(),
+        bearer => format!("{name} {bearer}"),
+    };
     let admission = Admission::bot(&build.app_build_id, crate::tickets::Player {
         profile: format!("{}{:04x}{:08x}", bots.profile_prefix, pick.name, conn & 0xffff_ffff),
-        name: bots.name(pick.name).to_owned() });
+        name });
     let world = World { kind: WorldKind::Match, map: plan.map.world };
     let data = crate::backend::PlayerData { outfits: [(look.character, look.outfit)].into(), ..Default::default() };
     let mut member = Member::new(build, world, IdTable::default(), admission, log, conn, practice::Settings::default(),

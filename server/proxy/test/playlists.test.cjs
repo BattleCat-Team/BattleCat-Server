@@ -16,6 +16,14 @@ function setup(t) {
   return { file, store: new Playlists(file) };
 }
 
+test("a playlist can hold twelve players a team and no more", t => {
+  const { store } = setup(t);
+  const tdm = store.forBuild("main_1963").find(p => p.key === "tdm");
+  const saved = store.save("main_1963", { ...tdm, maximumPlayers: 24 });
+  assert.equal(saved.maximumPlayers, 24);
+  assert.throws(() => store.save("main_1963", { ...saved, maximumPlayers: 26 }), /Invalid playlist/);
+});
+
 test("host pools persist across restarts without changing other server settings", t => {
   const { file, store } = setup(t);
   const old = store.forBuild("main_1963").find(p => p.key === "tdm");

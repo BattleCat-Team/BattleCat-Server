@@ -2,7 +2,7 @@
 // The proxy owns host playlist policy; native map and mode identities stay in build data.
 const fs = require("node:fs");
 const { randomBytes, createHash } = require("node:crypto");
-const { CATALOGS, playableModes } = require("./match-catalog.cjs");
+const { CATALOGS, MAX_PLAYERS, playableModes } = require("./match-catalog.cjs");
 
 const LIMIT = 64;
 const keyPattern = /^[a-z0-9-]{1,32}$/u;
@@ -104,7 +104,7 @@ class Playlists {
           typeof list.name !== "string" || !list.name.trim() || Buffer.byteLength(list.name) > 128 || /[\r\n]/u.test(list.name) ||
           !Array.isArray(modes) || !modes.length || new Set(modes).size !== modes.length || modes.some(k => !catalog.modes.some(m => m.key === k)) ||
           !Array.isArray(maps) || !maps.length || new Set(maps).size !== maps.length || maps.some(k => !catalog.maps.some(m => m.key === k)) ||
-          list.minimumPlayers < 2 || list.maximumPlayers > (list.screen === 6 ? 6 : 12) || list.minimumPlayers > list.maximumPlayers || list.maximumPlayers % 2 ||
+          list.minimumPlayers < 2 || list.maximumPlayers > (list.screen === 6 ? 6 : MAX_PLAYERS) || list.minimumPlayers > list.maximumPlayers || list.maximumPlayers % 2 ||
           ![3,6,7].includes(list.screen) || (list.screen === 7 && !catalog.features.includes("playHighlightedMode")) ||
           (list.screen === 6 && !catalog.features.includes("playPvE")))
         throw Error(`Invalid playlist ${catalog.name}.${key}`);
