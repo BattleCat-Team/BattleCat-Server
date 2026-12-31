@@ -178,11 +178,10 @@ test("[Unlocks] gives every player whole store item categories and locks everyth
 });
 
 test("[Developer] switches are off by default and reject unknown keys and values", t => {
-  assert.deepEqual(loadServerConfig(directory(t, ""), {}).developer, { unreleasedStoreItems: false, botCommands: false });
+  assert.deepEqual(loadServerConfig(directory(t, ""), {}).developer, { unreleasedStoreItems: false });
   const root = directory(t, "[Developer]\nunreleasedstoreitems=TRUE\n");
   assert.equal(loadServerConfig(root, {}).developer.unreleasedStoreItems, true);
   assert.equal(loadServerConfig(root, { XD_UNRELEASED_STORE_ITEMS: "false" }).developer.unreleasedStoreItems, false);
-  assert.equal(loadServerConfig(directory(t, "[Developer]\nBotCommands=true\n"), {}).developer.botCommands, true);
   for (const developer of ["UnreleasedMaps=true", "UnreleasedStoreItems=yes"])
     assert.throws(() => loadServerConfig(directory(t, `[Developer]\n${developer}\n`), {}));
 });

@@ -119,8 +119,6 @@ function loadSettings(env = process.env) {
     capture: env.XD_PROXY_CAPTURE === "1",
     consoleAddress: env.XD_PROXY_CONSOLE || null,
     backendConsole: env.XD_BACKEND_CONSOLE || null,
-    /// Where `!bots` in the match chat goes; null turns the command off.
-    botCommandConsole: env.XD_BOT_COMMANDS === "true" ? env.XD_GAMESERVER_ADMIN || null : null,
     dedicated: env.XD_DEDICATED_ENABLED !== "false",
     p2p: peerSettings(env, port),
     extensions: extensionSettings(env, port),

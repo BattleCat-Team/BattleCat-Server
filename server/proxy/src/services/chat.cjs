@@ -1,7 +1,6 @@
 "use strict";
 // Native chat RPC. Match placement owns channel membership and sender identity.
 const { Reader, packet, string, varint } = require("../wire.cjs");
-const { parseBotCommand } = require("./bot-commands.cjs");
 
 // The native GUID formatter omits the separator after the fourth group.
 const ROOM = /^system_(pvpAll|pvp[A-B]|qc[A-B])_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-?[0-9a-f]{12})$/iu;
@@ -38,13 +37,11 @@ function message(name, session, text, display, extra, data) {
 }
 
 class Chat {
-  constructor({ issuedTokens, matches, clock = Date.now, logChat, changeBots = null }) {
+  constructor({ issuedTokens, matches, clock = Date.now, logChat }) {
     this.issuedTokens = issuedTokens;
     this.matches = matches;
     this.clock = clock;
     this.logChat = logChat;
-    /// (profile, change) -> the text that tells a match about its bots; null leaves `!bots` ordinary text.
-    this.changeBots = changeBots;
     this.rooms = new Map();
   }
 
@@ -78,17 +75,6 @@ class Chat {
 
   close(channel) {
     for (const name of [...(channel.chatRooms ?? [])]) this.leave(channel, name);
-  }
-
-  /// Shows a text to everyone in the match of `room`, in its public chat.
-  announce(room, session, text) {
-    const match = id => ROOM.exec(id)[2].replaceAll("-", "").toLowerCase();
-    for (const [name, members] of this.rooms) {
-      if (ROOM.exec(name)[1] !== "pvpAll" || match(name) !== match(room)) continue;
-      const sender = { claims: { ...session.claims, nameOnPlatform: "Server" } };
-      const response = message(name, sender, text, text, "", varint(0));
-      for (const peer of members) if (this.permits(peer.chatSession, name)) peer.push(response);
-    }
   }
 
   handle(opcode, body, channel) {
@@ -139,11 +125,6 @@ class Chat {
     const now = this.clock();
     if (now < (channel.chatNextMessage ?? 0)) return { event: "chat-rate-limited", fields: {} };
     channel.chatNextMessage = now + 250;
-    const change = this.changeBots && parseBotCommand(text);
-    if (change) {
-      this.changeBots(session.claims.profileId, change).then(answer => this.announce(name, session, answer));
-      return { event: "chat-bot-command", fields: { profile: session.claims.profileId, room: name, change } };
-    }
     const response = message(name, session, text, display, extra, data);
     let recipients = 0;
     for (const peer of [...(this.rooms.get(name) ?? [])]) {

@@ -4,7 +4,6 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join: pathJoin } = require("node:path");
 const { Chat } = require("../src/services/chat.cjs");
-const { createBotCommands, parseBotCommand } = require("../src/services/bot-commands.cjs");
 const { string, varint, lease } = require("../src/wire.cjs");
 
 const match = "00000000-0000-4000-8000-000000000001";
@@ -112,46 +111,4 @@ test("chat rejects malformed messages and bounds publication rate", () => {
   assert.equal(a.messages.length, 2);
   chat.handle(1, string(room("qcA")), a);
   assert.equal(chat.rooms.size, 0);
-});
-
-test("bot commands go to the game server and their result to the whole match", async () => {
-  const { chat, player } = setup();
-  const lines = [];
-  const caller = player("1", 0), enemy = player("2", 1), foreign = player("3", 0, otherMatch);
-  chat.handle(0, join(room("pvpAll"), caller.token), caller);
-  chat.handle(0, join(room("pvpA"), caller.token), caller);
-  chat.handle(0, join(room("pvpAll"), enemy.token), enemy);
-  chat.handle(0, join(`system_pvpAll_${otherMatch}`, foreign.token), foreign);
-  // Off: ordinary text.
-  assert.equal(chat.handle(2, publish(room("pvpAll"), "!bots +1"), caller).event, "chat-published");
-  for (const peer of [caller, enemy]) peer.messages.length = 0;
-
-  chat.changeBots = createBotCommands(async line => {
-    lines.push(line);
-    if (line === "sessions") return [{ id: 4, world: "menu", player: { profile: caller.session.claims.profileId } },
-      { id: 7, world: "match", player: { profile: caller.session.claims.profileId } }];
-    return { changed: 1, bots: 12, players: 2, alpha: 7, bravo: 7, teamLimit: 64 };
-  });
-  chat.handle(1, string(room("pvpA")), caller);
-  chat.handle(0, join(room("pvpA"), caller.token), caller);
-  caller.chatNextMessage = 0;
-  assert.equal(chat.handle(2, publish(room("pvpA"), "!bots +1"), caller).event, "chat-bot-command");
-  await new Promise(setImmediate);
-  assert.deepEqual(lines, ["sessions", "addbots 7 1"]);
-  assert.equal(caller.messages.length, 1);
-  assert.deepEqual(enemy.messages, caller.messages);
-  assert.equal(foreign.messages.length, 0);
-  assert.ok(caller.messages[0].includes("1 bot added. 12 bots and 2 players (7 vs 7, 14/128)."));
-
-  chat.changeBots = createBotCommands(async () => { throw Error("bots cannot join"); });
-  caller.chatNextMessage = 0;
-  chat.handle(2, publish(room("pvpAll"), "!bots -20"), caller);
-  await new Promise(setImmediate);
-  assert.ok(caller.messages[1].includes("The bots did not change: bots cannot join"));
-});
-
-test("only a signed number after !bots is a command", () => {
-  assert.equal(parseBotCommand("!bots +1"), 1);
-  assert.equal(parseBotCommand(" !bots -12 "), -12);
-  for (const text of ["!bots", "!bots 1", "!bots +0", "!bots +1000", "say !bots +1", "!bots +1 7"]) assert.equal(parseBotCommand(text), null);
 });
