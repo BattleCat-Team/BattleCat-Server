@@ -2,11 +2,13 @@
 //! waypoints, fight the enemy it sees with the difficulty profile's spring-damped aim, aim
 //! error and shoot thresholds, reload and respawn.
 
+mod drill;
 mod noticing;
 mod routing;
 mod tactics;
 mod thinking;
 mod walking;
+pub use drill::Drill;
 
 use std::f32::consts::{PI, TAU};
 
@@ -439,6 +441,8 @@ pub fn body_scale(crouched: bool) -> f32 {
 #[derive(Default)]
 pub struct World<'a> {
     pub enemies: &'a [Soldier],
+    /// Hostile players that a drilling bot leaves alone, but whom its rounds hit in front of its target.
+    pub bystanders: &'a [Soldier],
     /// Where the living teammates stand.
     pub allies: &'a [[f32; 3]],
     /// Active hostile blocking deployments (e.g. Mag Barrier).
@@ -791,6 +795,8 @@ pub struct Brain {
     control_mode: ControlMode,
     move_goal: Option<[f32; 3]>,
     force_use: Option<ForceUse>,
+    drill: Option<Drill>,
+    next_cast_at: Option<u64>,
     random: Random,
     sequence: i32,
     clock: Option<u64>,
@@ -953,7 +959,7 @@ impl Brain {
             tactical: random.unit(),
             objective_drive: random.unit(),
         };
-        Self { place: None, last_record: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
+        Self { place: None, last_record: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, drill: None, next_cast_at: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, origin: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
             blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
@@ -1047,6 +1053,7 @@ impl Brain {
 
     pub fn set_control_mode(&mut self, mode: ControlMode) {
         self.control_mode = mode;
+        self.drill = None;
         match mode {
             ControlMode::Auto => {
                 self.move_goal = None;
@@ -2005,7 +2012,7 @@ impl Brain {
             return;
         }
         let rpm_scale = (1. + weapon.bonus.rpm).max(0.25);
-        if weapon.combat.burst_rpm > 0. {
+        if weapon.combat.burst_rpm > 0. && !self.sparring() {
             if self.burst_remaining == 0 {
                 self.burst_remaining = if weapon.combat.rounds_per_burst > 0 { weapon.combat.rounds_per_burst } else { 3 };
                 self.burst_weapon = Some(weapon.item);
@@ -2028,7 +2035,8 @@ impl Brain {
                 1.0
             };
             let rpm = (weapon.combat.rpm * rpm_scale * cadence).max(1.);
-            self.next_round = clock + (60_000. / rpm).ceil() as u64;
+            let interval = (60_000. / rpm).ceil() as u64;
+            self.next_round = clock + if self.sparring() { interval.max(drill::SPAR_EVERY_MS) } else { interval };
         }
         self.last_round = clock;
         // Bots ADS beyond point-blank (3.5m) while they move no faster than a client that aims.
@@ -3166,17 +3174,20 @@ fn shoot_capped(eye: [f32; 3], heading: f32, pitch: f32, max_range: f32, target:
         stop_point = std::array::from_fn(|axis| eye[axis] + direction[axis] * stop_distance);
     }
     // Active hostile Phantom Aegis domes stop rounds fired from outside the dome.
-    for enemy in world.enemies.iter().filter(|e| e.alive && e.aegis) {
+    for enemy in world.enemies.iter().chain(world.bystanders).filter(|e| e.alive && e.aegis) {
         let center = above(enemy.position, 1.0);
         if let Some(dist) = sphere_hit(eye, direction, center, AEGIS_RADIUS) && dist < stop_distance {
             stop_distance = dist;
             stop_point = std::array::from_fn(|axis| eye[axis] + direction[axis] * dist);
         }
     }
-    let soldier = world.enemies.iter().find(|soldier| soldier.conn == target.conn && soldier.alive);
-    if let Some(soldier) = soldier && let Some(entity) = soldier.entity
-        && let Some(along) = cylinder_hit(eye, direction, soldier.position, SOLDIER_HEIGHT * body_scale(soldier.crouched))
-        && along < stop_distance {
+    let entered = |soldier: &Soldier| cylinder_hit(eye, direction, soldier.position, SOLDIER_HEIGHT * body_scale(soldier.crouched));
+    let target_distance = distance(eye, target.position);
+    let struck = world.enemies.iter().filter(|soldier| soldier.conn == target.conn).filter_map(|soldier| Some((soldier, entered(soldier)?)))
+        // Practice has no collision data: behind the target a wall may cover them.
+        .chain(world.bystanders.iter().filter_map(|soldier| Some((soldier, entered(soldier).filter(|&along| along < target_distance)?))))
+        .filter(|(soldier, _)| soldier.alive).min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((soldier, along)) = struck && let Some(entity) = soldier.entity && along < stop_distance {
         let impact = std::array::from_fn(|axis| eye[axis] + direction[axis] * along);
         // Double-check both Sight and Shot collision to the exact impact point so rounds never clip through thin cover.
         if world.collision.is_some_and(|c| c.blocked(eye, impact, Query::Sight) || c.blocked(eye, impact, Query::Shot)) {
@@ -4245,6 +4256,23 @@ mod tests {
         // The next life starts at its spawn.
         let reborn = Me { incarnation: 2, spawn: Spawn { position: [5., 0., 5.], angle: 1. }, origin: [5., 0., 5.], ..me(1100) };
         assert_eq!(brain.think(&reborn, &world, &mut roam)[0].offset, [0.; 3]);
+    }
+
+    #[test]
+    fn rounds_hit_a_bystander_in_front_of_the_target_only() {
+        let (eye, entity) = ([0., EYE_HEIGHT, 0.], |low| Some(Id { low, high: 1 }));
+        let enemies = [Soldier { conn: 2, entity: entity(2), position: [0., 0., 10.], ..SOLDIER }];
+        let target = Target { conn: 2, since: 0, seen_at: 0, in_view_since: 0, position: [0., 0., 10.], crouched: false, velocity: [0.; 3],
+            error: [0.; 2], error_until: 0, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false };
+        let struck = |at: [f32; 3], alive: bool| {
+            let bystanders = [Soldier { conn: 3, player: true, entity: entity(3), position: at, alive, ..SOLDIER }];
+            let world = World { enemies: &enemies, bystanders: &bystanders, ..World::default() };
+            shoot(eye, 0., -0.03, &target, &world).1.map(|hit| hit.entity)
+        };
+        assert_eq!(struck([0., 0., 4.], true), entity(3), "stops the round");
+        assert_eq!(struck([0., 0., 4.], false), entity(2), "a dead one does not");
+        assert_eq!(struck([2., 0., 4.], true), entity(2), "beside the line of fire");
+        assert_eq!(struck([0., 0., 14.], true), entity(2), "behind the target");
     }
 
     #[test]

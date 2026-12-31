@@ -30,8 +30,9 @@ impl Instance {
         };
         if let Input::Admin { command, .. } = &input {
             use admin::Command::*;
-            let of_match = self.match_flow.is_some()
-                && matches!(command, TimeLeft(_) | FastMatch | Score(..) | BotAmmo(_) | Bots(_) | BotControl { .. });
+            // Practice has bots too.
+            let of_match = matches!(command, BotAmmo(_) | Bots(_) | BotControl { .. } | AbilityZone(_))
+                || self.match_flow.is_some() && matches!(command, TimeLeft(_) | FastMatch | Score(..));
             if of_match || matches!(command, Team(_) | TeamSync) {
                 let Input::Admin { command, answer, .. } = input else { unreachable!() };
                 let _ = answer.send(if of_match { self.match_command(command) } else { self.team_command(index, command) });
@@ -93,7 +94,7 @@ impl Instance {
         ensure!(!self.match_flow.as_ref().is_some_and(|flow| flow.in_post_game()), "the match has already ended");
         let plan = member.match_plan();
         member.team = plan.map(|plan| plan.team).or_else(|| (member.world.kind != WorldKind::Menu)
-            .then(|| team::for_join(self.members.iter().map(|seat| seat.member.team))));
+            .then(|| team::for_join(self.members.iter().filter(|seat| seat.member.brain.is_none()).map(|seat| seat.member.team))));
         self.prepare_join(&mut member);
         let bootstrap = member.bootstrap();
         if bootstrap.is_ok() {
@@ -140,6 +141,8 @@ impl Instance {
             self.swap_weapon(index, body);
         } else if self.bomb.is_some() && Some(opcode) == events.interaction {
             self.bomb_interaction(index, body);
+        } else if Some(opcode) == events.interaction && self.is_practice() {
+            self.ability_zone_interaction(index, body);
         } else {
             return false;
         }

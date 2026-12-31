@@ -27,6 +27,9 @@ use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote
 
 #[path = "instance_power_ups.rs"]
 mod instance_power_ups;
+#[path = "instance_ability_zone.rs"]
+mod instance_ability_zone;
+pub use instance_ability_zone::Behaviour;
 #[path = "instance_bomb.rs"]
 mod bomb;
 #[path = "instance_tick.rs"]
@@ -384,7 +387,12 @@ fn in_sight_of_body(collision: &Collision, clouds: &[([f32; 3], crate::content::
 fn sees(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3]) -> bool {
     let eye = above(observer, EYE_HEIGHT);
     SIGHT_POINTS.iter().map(|&height| above(target, height)).any(|point| !collision.blocked_beyond_panes(eye, point, Query::Sight)
-        && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
+        && !smoked(clouds, eye, point))
+}
+
+/// Whether a smoke cloud lies between the two points.
+fn smoked(clouds: &[([f32; 3], crate::content::SmokeCloud)], eye: [f32; 3], point: [f32; 3]) -> bool {
+    clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point))
 }
 
 /// How far a Hijack aim, which starts at the camera, may reach past its range from the reported feet;
@@ -618,6 +626,7 @@ struct Instance {
     occupy: Option<super::occupy::Occupy>,
     hot_shot: Option<super::hot_shot::HotShot>,
     bomb: Option<bomb::Play>,
+    ability_zone: instance_ability_zone::AbilityZone,
     escort: Option<super::escort::Escort>,
     weapon_drops: super::weapon_drops::WeaponDrops,
     taping: taping::Taping,
@@ -644,7 +653,7 @@ impl Instance {
             hot_shot: rules.and_then(|rules| {
                 Some(super::hot_shot::HotShot::new(rules.hot_shot.as_ref()?, &loading?.lums, &loading?.power_ups))
             }),
-            bomb: plan.as_ref().and_then(bomb::Play::new), weapon_drops: Default::default(), taping: Default::default(), respawned_at: Vec::new(), tick, status, log, instances }
+            bomb: plan.as_ref().and_then(bomb::Play::new), ability_zone: Default::default(), weapon_drops: Default::default(), taping: Default::default(), respawned_at: Vec::new(), tick, status, log, instances }
     }
 
     /// The seat of the member with this connection.
@@ -803,8 +812,9 @@ impl Instance {
         }
     }
 
-    /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight and
-    /// no smoke cloud hides them. Only changes are sent; a dead observer or target keeps what the sensor last held.
+    /// Refreshes each player's visibility sensor, which name plates and health bars follow: teammates are visible, enemies
+    /// while they are in sight and no smoke cloud hides them. Practice has no collision data: there the hall of its bots counts
+    /// as open and everything outside as out of sight. Only changes are sent; a dead observer or target keeps what the sensor last held.
     /// A soldier whose unsuppressed shot is still heard also shows as firing on the minimaps of their team and,
     /// unless Low Profile hides them, of their enemies.
     fn sense(&mut self) {
@@ -829,7 +839,8 @@ impl Instance {
         for seat in &mut self.members {
             let member = &mut seat.member;
             let now = member.server_clock();
-            let (Some(plan), Some(gameplay)) = (member.match_plan(), member.gameplay.as_ref()) else { continue };
+            let (plan, Some(gameplay)) = (member.match_plan(), member.gameplay.as_ref()) else { continue };
+            if plan.is_none() && member.world.kind != WorldKind::Practice { continue; }
             if !member.ready || member.brain.is_some() || member.build.events.agent_visibility.is_none()
                 || member.sensor.refreshed.is_some_and(|refreshed| now < refreshed + SENSOR_INTERVAL_MS) { continue; }
             member.sensor.refreshed = Some(now);
@@ -837,7 +848,7 @@ impl Instance {
                 member.sensor.incarnation = gameplay.player.incarnation;
                 member.sensor.targets.clear();
             }
-            let collision = collision::for_map(member.build, plan.map, opened);
+            let collision = plan.and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let collision = collision.as_ref();
             let (observer, observer_alive) = (gameplay.player.position.position, gameplay.player.alive());
             let mut heard = Vec::new();
@@ -852,7 +863,11 @@ impl Instance {
                 } else {
                     match soldier {
                         Some((target, true, ..)) if observer_alive => Some(
-                            if collision.is_some_and(|collision| sees(collision, &clouds, observer, target)) { team::VISIBLE } else { 0 }),
+                            if match collision {
+                                Some(collision) => sees(collision, &clouds, observer, target),
+                                None => plan.is_none() && [observer, target].iter().all(|&at| instance_ability_zone::in_hall(at))
+                                    && !smoked(&clouds, above(observer, EYE_HEIGHT), above(target, EYE_HEIGHT)),
+                            } { team::VISIBLE } else { 0 }),
                         _ => None,
                     }
                 };
@@ -1673,6 +1688,10 @@ impl Instance {
             }
             None
         }) else {
+            if let Some(centre) = super::practice_courses::target_centre(target) {
+                if distance(above(origin, BODY_HEIGHT), centre) <= melee.range + MELEE_TOLERANCE { self.strike_course(index, |at| at == centre); }
+                return;
+            }
             let wires: Vec<String> = self.members.iter().filter_map(|seat| {
                 let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
                 let gameplay = seat.member.gameplay.as_ref()?;
@@ -1854,16 +1873,17 @@ impl Instance {
             })
     }
 
-    /// Host changes to the whole match: time left and team scores.
+    /// Host changes to the whole match, time left and team scores, and to the world's bots.
     fn match_command(&mut self, command: admin::Command) -> anyhow::Result<Value> {
-        let flow = self.match_flow.as_mut().expect("a match world");
+        let flow = self.match_flow.as_mut().context("only a match has that");
         match command {
             admin::Command::FastMatch => {
+                let flow = flow?;
                 flow.fast_start();
                 Ok(json!({"instance": self.id, "fast": true}))
             }
             admin::Command::TimeLeft(left) => {
-                let snapshot = flow.set_time_left(crate::game::time::now(), left)?;
+                let snapshot = flow?.set_time_left(crate::game::time::now(), left)?;
                 for seat in &mut self.members {
                     if !seat.member.ready { continue; }
                     let frames = seat.member.match_state(&snapshot);
@@ -1872,7 +1892,7 @@ impl Instance {
                 Ok(json!({"instance": self.id, "timeLeft": left.as_secs()}))
             }
             admin::Command::Score(alpha, bravo) => {
-                flow.set_scores([alpha, bravo]);
+                flow?.set_scores([alpha, bravo]);
                 self.send_scores([alpha, bravo]);
                 Ok(json!({"instance": self.id, "alpha": alpha, "bravo": bravo}))
             }
@@ -1967,6 +1987,7 @@ impl Instance {
                 anyhow::ensure!(!results.is_empty(), "no matching bot found for {target:?}");
                 Ok(json!({"instance": self.id, "bots": results}))
             }
+            admin::Command::AbilityZone(behaviour) => self.command_ability_zone(behaviour),
             _ => unreachable!("only match commands"),
         }
     }
@@ -3790,6 +3811,7 @@ impl Instance {
             let team = self.members[source].member.team;
             let origin = deployment.position();
             let blast = build.blasts[&deployment.weapon()];
+            self.blast_course(source, origin, blast);
             let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -3890,6 +3912,7 @@ impl Instance {
                 }
                 Some((index, impact))
             }).collect();
+            self.strike_course(source, |centre| distance(origin, centre) <= area.radius);
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
                     amount: area.damage, rewind: 0, melee: false, hard_headed: false });
@@ -3930,6 +3953,7 @@ impl Instance {
                     && self.segment_defense_hit(team, None, origin, impact).is_none())
                     .then_some((index, impact))
             }).collect();
+            self.strike_course(source, |centre| in_cone(origin, direction, centre, flame.radius as f32, flame.angle_degrees as f32));
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
                     amount: flame.damage as f32, rewind: 0, melee: false, hard_headed: false });
@@ -3980,6 +4004,8 @@ impl Instance {
                         "instance": self.id, "conn": conn, "origin": origin, "targets": victims.len(),
                     }));
                 }
+                if blast { self.blast_course(source, origin, explosion); }
+                self.burn_course(source, &patches, fire.patch_radius);
                 for (victim, impact, amount, burning) in victims {
                     if amount > 0. {
                         self.damage_player(source, victim, grenade.weapon(), PlayerHit { origin, impact,
@@ -4020,6 +4046,7 @@ impl Instance {
         }).collect();
         for patch in patches {
             let Some(source) = self.index_of(patch.source) else { continue; };
+            self.burn_course(source, &[patch.position], patch.radius);
             let team = self.members[source].member.team;
             for victim in 0..self.members.len() {
                 let member = &mut self.members[victim].member;
@@ -4555,7 +4582,7 @@ impl Instance {
 
     /// Lets the bots' strengths make up for the players' after a change of the roster.
     fn balance_bots(&mut self) {
-        if self.instances.bots != Some(super::bots::Preset::Random) || !super::bots::balance(self.members.iter_mut().map(|seat| &mut seat.member)) { return; }
+        if self.match_flow.is_none() || self.instances.bots != Some(super::bots::Preset::Random) || !super::bots::balance(self.members.iter_mut().map(|seat| &mut seat.member)) { return; }
         let teams = [team::Team::Alpha, team::Team::Bravo].map(|team| {
             let seats = || self.members.iter().filter(move |seat| seat.member.team == Some(team));
             json!({"players": seats().filter(|seat| seat.member.brain.is_none())
@@ -4898,7 +4925,7 @@ fn escort_spawn(escort: &super::escort::Escort, plan: super::match_world::Plan, 
     sector[random_index(sector.len())]
 }
 
-fn random_index(len: usize) -> usize {
+pub(super) fn random_index(len: usize) -> usize {
     use ring::rand::SecureRandom;
     let mut bytes = [0; 4];
     ring::rand::SystemRandom::new().fill(&mut bytes).expect("the system random source");
@@ -6341,6 +6368,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blasts_blades_and_melee_fell_the_course_targets_they_reach() {
+        use super::super::practice_courses::COURSE_TARGETS;
+        let log = log("course-targets");
+        let mut member = playing(1, &log);
+        let build = member.build;
+        super::super::events::announce(build, &mut member.ids, &COURSE_TARGETS);
+        member.team = Some(super::super::team::Team::Alpha);
+        member.gameplay.as_mut().unwrap().player.position.position = [-710.7, 25.6, 261.3];
+        let (outgoing, mut queue) = channel(64);
+        let mut instance = instance(WorldKind::Practice, None, vec![Seat { member, outgoing, slot: 0 }], &log);
+        let down = |instance: &Instance| instance.members[0].member.gameplay.as_ref().unwrap().admin_state()["assaultCourse"]["down"].clone();
+        assert_eq!(down(&instance), json!([]));
+
+        let frag = crate::content::items::FRAG;
+        instance.explode(0, frag, [-705., 25.6, 200.], build.blasts[&frag], None, None, None);
+        assert_eq!(down(&instance), json!([]), "too far from every target");
+        assert!(opcodes(&mut queue).is_empty());
+        instance.explode(0, frag, [-710.7, 25.6, 260.8], build.blasts[&frag], None, None, None);
+        assert!(down(&instance).as_array().unwrap().contains(&json!(0)));
+        assert!(!opcodes(&mut queue).is_empty(), "the player sees them fall");
+
+        instance.burn_course(0, &[[-683., 29.4, 236.4]], 2.);
+        assert!(down(&instance).as_array().unwrap().contains(&json!(9)));
+        let swing = |target: usize| {
+            let mut w = crate::wire::Writer::default();
+            w.raw_id(COURSE_TARGETS[target]);
+            for v in [0.0f32, 0., 1.] { w.float(v); }
+            w.byte(1);
+            w.into_bytes()
+        };
+        let player = &mut instance.members[0].member.gameplay.as_mut().unwrap().player;
+        player.position.position = [-727.1, 28., 231.5];
+        instance.melee(0, &swing(15));
+        assert!(!down(&instance).as_array().unwrap().contains(&json!(15)), "out of reach");
+        instance.melee(0, &swing(14));
+        assert!(down(&instance).as_array().unwrap().contains(&json!(14)));
+    }
+
+    #[tokio::test]
     async fn reaching_full_health_does_not_let_the_same_biovida_area_apply_again() {
         use crate::{build::season3, content::items, wire::Message};
         let log = log("biovida-once");
@@ -7737,6 +7803,162 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bots_staff_the_ability_zone_while_a_player_is_there() {
+        use super::super::time;
+        use team::Team::{Alpha, Bravo};
+        const HALL: [f32; 3] = [-750.6, 25.5, 250.];
+        time::start_virtual();
+        let log = log("ability-zone");
+        let (outgoing, mut queue) = channel(100_000);
+        let mut human = playing(1, &log);
+        human.team = Some(Alpha);
+        let mut instance = instance(WorldKind::Practice, None, vec![Seat { member: human, outgoing, slot: 0 }], &log);
+        let step = |instance: &mut Instance, ticks: usize| for _ in 0..ticks {
+            time::advance(Duration::from_millis(33));
+            instance.on_tick();
+        };
+        let stand = |instance: &mut Instance, at: [f32; 3]| {
+            instance.members[0].member.gameplay.as_mut().unwrap().player.position.position = at;
+        };
+        let player = |instance: &Instance, index: usize| {
+            let player = &instance.members[index].member.gameplay.as_ref().unwrap().player;
+            (player.position.position, player.alive(), player.incarnation)
+        };
+        step(&mut instance, 5);
+        assert_eq!(instance.members.len(), 1, "nobody is in the area");
+        stand(&mut instance, HALL);
+        step(&mut instance, 60);
+        let teams = |instance: &Instance| [Alpha, Bravo].map(|team| instance.members.iter().filter(|seat| seat.member.team == Some(team)).count());
+        assert_eq!(teams(&instance), [1, 3]);
+        assert_eq!(instance.members[0].member.remotes.values().flatten().count(), 3, "the player sees every bot");
+        let events = &crate::build::season3().events;
+        let mut heard = |instance: &mut Instance, ticks: usize| {
+            for _ in 0..ticks { step(instance, 1); }
+            let mut reader = crate::wire::FrameReader::default();
+            while let Ok((_, frames)) = queue.try_recv() { reader.push(&frames); }
+            let mut kinds = Vec::new();
+            let mut seen = false;
+            while let Some(frame) = reader.next_frame().unwrap() {
+                let message = crate::wire::Message::parse(&frame).unwrap();
+                if Some(message.opcode) == events.game_mode_notification { kinds.push(crate::wire::Reader::new(&message.body).int().unwrap()); }
+                seen |= Some(message.opcode) == events.agent_visibility;
+            }
+            (kinds, seen)
+        };
+        assert_eq!(heard(&mut instance, 0), (vec![87], true), "the voice greets the player, who sees the bots' health");
+        instance.publish_members();
+        assert_eq!(instance.status.lock().unwrap().members, [1], "bots take no player's place");
+        let places: Vec<_> = (1..4).map(|index| player(&instance, index)).collect();
+        assert!(places.iter().all(|&(at, alive, _)| alive && at[2] < 240.), "{places:?}");
+        step(&mut instance, 200);
+        for (index, &(at, ..)) in places.iter().enumerate() {
+            assert!(distance(player(&instance, index + 1).0, at) < 0.1, "these bots stand still");
+        }
+        assert!(player(&instance, 0).1, "bots do not shoot");
+        assert_eq!(heard(&mut instance, 1900).0, [88], "the voice reminds the player of the switch");
+        let admin = |instance: &mut Instance, verb: &str, args: &[&str]| {
+            let (answer, mut result) = tokio::sync::oneshot::channel();
+            let command = admin::Command::parse(verb, args).unwrap().unwrap();
+            instance.handle(Input::Admin { conn: 1, command, answer });
+            result.try_recv().unwrap()
+        };
+        assert_eq!(admin(&mut instance, "botctl", &["list"]).unwrap()["bots"].as_array().unwrap().len(), 3);
+        assert!(admin(&mut instance, "score", &["1", "2"]).is_err(), "Practice has no score");
+        let weapon = crate::content::get().loadouts[0].primary.item_type;
+        let (at, _, incarnation) = places[2];
+        instance.damage_player(0, 3, weapon, PlayerHit { origin: HALL, impact: at, part: TargetPart::Body, amount: 1000., rewind: 0,
+            melee: false, hard_headed: false });
+        step(&mut instance, 30);
+        assert!(!player(&instance, 3).1);
+        step(&mut instance, 90);
+        let (back, alive, reborn) = player(&instance, 3);
+        assert!(alive && reborn > incarnation && distance(back, at) < 0.1, "a killed bot comes back to its place");
+        // Told to hold, the enemies attack whom they see.
+        admin(&mut instance, "botctl", &["bravo", "mode", "hold"]).unwrap();
+        stand(&mut instance, [-750.6, 25.5, 238.]);
+        let mut hurt = false;
+        for _ in 0..200 { step(&mut instance, 1); hurt |= instance.members[0].member.gameplay.as_ref().unwrap().player.health < 100.; }
+        assert!(hurt, "holding bots attack the player");
+        stand(&mut instance, HALL);
+        instance.members[0].member.gameplay.as_mut().unwrap().player.health = 100.;
+
+        // The client's use of the switch: agent, prop, component, state.
+        let press = |instance: &mut Instance| {
+            let mut w = crate::wire::Writer::default();
+            w.raw_id(LOCAL_PLAYER);
+            w.raw_id(Id::from_guid("93D8B0CA6185411A000AAE6A9C1F9382").unwrap());
+            w.int(0); w.int(0);
+            let frame = w.into_message(events.interaction.unwrap());
+            let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
+            instance.handle(Input::Client { conn: 1, event });
+        };
+        // Shooting: both teams fight each other, and hurt only a player who stands in an enemy's line of fire.
+        press(&mut instance);
+        press(&mut instance);
+        step(&mut instance, 30);
+        assert_eq!(teams(&instance), [4, 3], "one press switches once");
+        let mut deaths = 0;
+        for _ in 0..600 { step(&mut instance, 1); deaths += usize::from((1..7).any(|index| !player(&instance, index).1)); }
+        assert!(deaths > 0, "the bots shoot each other");
+        let health = |instance: &Instance| instance.members[0].member.gameplay.as_ref().unwrap().player.health;
+        assert_eq!(health(&instance), 100., "away from the bots");
+        stand(&mut instance, [-752.4, 25.5, 232.]);
+        let (mut lowest, mut hits) = (100f32, Vec::new());
+        for tick in 0..1200 {
+            let before = health(&instance);
+            step(&mut instance, 1);
+            if health(&instance) < before { hits.push(tick * 33); }
+            lowest = lowest.min(health(&instance));
+        }
+        assert!((1. ..50.).contains(&lowest) && player(&instance, 0).1, "in front of an enemy: {lowest}");
+        assert!(hits.len() > 3 && hits.windows(2).filter(|pair| pair[1] - pair[0] < 400).count() * 4 < hits.len(), "single rounds: {hits:?}");
+        stand(&mut instance, HALL);
+        // Running: three enemies on their rounds.
+        press(&mut instance);
+        step(&mut instance, 60);
+        assert_eq!(teams(&instance), [1, 3]);
+        let mut travelled = [0.; 3];
+        for _ in 0..300 {
+            let before: [_; 3] = std::array::from_fn(|index| player(&instance, index + 1).0);
+            step(&mut instance, 1);
+            for (index, total) in travelled.iter_mut().enumerate() { *total += distance(player(&instance, index + 1).0, before[index]); }
+        }
+        assert!(travelled.iter().all(|&total| total > 25.), "{travelled:?}");
+        assert!((1..4).all(|index| instance_ability_zone::in_hall(player(&instance, index).0)));
+        // Skills: an enemy with its ability and one with its gadget.
+        press(&mut instance);
+        step(&mut instance, 60);
+        assert_eq!(teams(&instance), [1, 2]);
+        let ready = |instance: &Instance, index: usize| {
+            let member = &instance.members[index].member;
+            let player = &member.gameplay.as_ref().unwrap().player;
+            (player.abilities.ability_ready(member.build, &player.inventory, member.server_clock()).is_some(), player.inventory.gadget_item().is_some_and(|(_, _, clip)| clip > 0))
+        };
+        let (mut ability, mut gadget) = (false, false);
+        for _ in 0..600 { step(&mut instance, 1); ability |= !ready(&instance, 1).0; gadget |= !ready(&instance, 2).1; }
+        assert!(ability && gadget, "the bots use what they carry: {ability} {gadget}");
+        press(&mut instance);
+        step(&mut instance, 30);
+        assert_eq!(teams(&instance), [1, 3], "round again");
+        assert_eq!(admin(&mut instance, "abilityzone", &["running"]).unwrap()["behaviour"], "running");
+        assert!(super::super::admin::Command::parse("abilityzone", &["dancing"]).is_err());
+        stand(&mut instance, crate::content::get().practice_zone.spawn.position);
+        step(&mut instance, 30);
+        assert_eq!(instance.members.len(), 4, "the bots stay for a moment");
+        step(&mut instance, 40);
+        assert!(admin(&mut instance, "abilityzone", &["next"]).is_err(), "nobody is there");
+        assert_eq!(instance.members.len(), 1, "the bots leave with the last player");
+        assert!(instance.members[0].member.remotes.is_empty());
+        // The host can turn them off.
+        instance.members[0].member.gameplay = Some(super::super::gameplay::Gameplay::practice(
+            Settings { ability_bots: false, ..Settings::default() }, HashMap::new()));
+        instance.members[0].member.gameplay.as_mut().unwrap().player.phase = super::super::player::Phase::Playing;
+        stand(&mut instance, HALL);
+        step(&mut instance, 5);
+        assert_eq!(instance.members.len(), 1);
+    }
+
     #[tokio::test]
     async fn other_members_see_a_members_aim_throw_and_explosion() {
         let log = log("uses");
@@ -9000,6 +9222,39 @@ mod tests {
         member.stats.healing_done = 200;
         member.award_action_medals(1.);
         assert_eq!(member.player.progression.xp - xp, 400);
+    }
+
+    #[tokio::test]
+    async fn turrets_and_legion_attack_in_practice_without_baked_collision() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        let frame = crate::wire::Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        for ability in ["657B1595593EA9AC000034C46FE37752", "2705146762F33EE90002FC1610ACC35B"] {
+            let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);
+            instance.share();
+            let ability = crate::content::get().ability(Id::from_guid(ability).unwrap()).unwrap();
+            let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("a device"); };
+            let mut request = input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+            request.end.position = [0.; 3];
+            request.end.elapsed_ms = 0;
+            let owner = &mut instance.members[0].member;
+            let now = owner.server_clock();
+            let device = super::super::skills::Deployment::accepted(&request, npc, ability.item, request.input_clock, now - 9000,
+                Id { low: 0x410, ..LOCAL_PLAYER }, Id { low: 0x411, ..LOCAL_PLAYER }).linked_since(now - 5000);
+            owner.ids.add(&device.npc_resources());
+            owner.ids.add(&device.graph_ids());
+            owner.gameplay.as_mut().unwrap().player.abilities.deployment = Some(device);
+            let hurt = |instance: &Instance| instance.members[1].member.gameplay.as_ref().unwrap().player.health < 100.;
+            let hunts = |instance: &Instance| instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment
+                .is_some_and(|device| device.prey() == Some(2));
+            for _ in 0..40 {
+                instance.legions();
+                instance.turrets();
+                if hurt(&instance) || hunts(&instance) { break; }
+                for seat in &mut instance.members { seat.member.started -= Duration::from_millis(50); }
+            }
+            assert!(if npc.legion.is_some() { hunts(&instance) } else { hurt(&instance) });
+        }
     }
 
     #[tokio::test]

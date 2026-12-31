@@ -28,11 +28,13 @@ pub struct Settings {
     /// Players who share one Practice world (server.ini [Practice] PlayersPerWorld).
     pub players_per_world: usize,
     pub zombie_horde: ZombieHorde,
+    /// Bots stand in the closed "Abilities & Ultras" area (server.ini [Practice] AbilityBots).
+    pub ability_bots: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self { session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate, players_per_world: 1,
-            zombie_horde: ZombieHorde::default() }
+            zombie_horde: ZombieHorde::default(), ability_bots: true }
     }
 }

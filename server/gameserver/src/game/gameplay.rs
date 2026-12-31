@@ -169,7 +169,9 @@ impl Gameplay {
     pub fn practice(settings: Settings, outfits: HashMap<Id, Id>) -> Self {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
-        Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
+        let mut stations = practice_stations::Stations::default();
+        stations.ability_bots = settings.ability_bots;
+        Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(stations), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), flagged_at: None, suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
             initial_spawn: InitialSpawn::Completed, placing_since: None,
@@ -379,6 +381,30 @@ impl Gameplay {
         if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props, skip_buttons)); }
     }
 
+    /// The player's damage around the Assault Course's targets.
+    pub fn strike_course(&mut self, build: &Build, ids: &IdTable, now: u64, struck: impl Fn([f32; 3]) -> bool) -> Vec<u8> {
+        self.stations.as_mut().and_then(|stations| stations.course.as_mut()).map_or_else(Vec::new, |course| course.strike(build, ids, now, struck))
+    }
+
+    /// The player's use of a prop of the Practice stations.
+    pub fn use_station(&mut self, build: &Build, ids: &mut IdTable, prop: Id, now: u64) -> Vec<u8> {
+        let clock = self.player.snapshot_clock(build, now);
+        self.stations.as_mut().map_or_else(Vec::new, |stations| stations.interact(build, ids, prop, now, clock))
+    }
+
+    /// Whether this Practice player gets bots in the "Abilities & Ultras" area.
+    pub fn wants_ability_bots(&self) -> bool {
+        self.stations.as_ref().is_some_and(|stations| stations.ability_bots)
+    }
+
+    /// Makes this Practice soldier a bot that starts at `spawn` and uses none of the zone's stations.
+    pub fn place_practice_bot(&mut self, spawn: content::Spawn) {
+        self.stations = None;
+        self.spawn = spawn;
+        self.player.position = spawn;
+        self.player.origin = spawn.position;
+    }
+
     /// Pre-match placement (reason 1) completes on TeleportFinished during selection; the PvP
     /// transition (reason 3) completes on InitialSpawnState::Completed once the match is running.
     pub fn on_teleport_finished(&mut self) {
@@ -510,7 +536,7 @@ impl Gameplay {
             frames.extend(player.abilities.finish_ultimate(build, ids, server_clock, true, player.inventory.sequence()));
         }
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
-            stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
+            stations.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock), player.position.position)));
         let horde = self.stations.as_mut().and_then(|stations| stations.horde.as_mut());
         let horde_running = horde.as_ref().is_some_and(|horde| horde.running());
         if let Some(horde) = horde {
@@ -813,6 +839,7 @@ impl Gameplay {
             echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, &mut self.popup,
                 ids, server_clock, player.snapshot_clock(build, server_clock)));
             player.count_revved_kills(build, stations.targets.take_kills());
+            for hit in &action.hits { echoes.extend(stations.hit(build, ids, hit.entity, server_clock)); }
             if let Some(horde) = stations.horde.as_mut() {
                 echoes.extend(horde.on_shot(build, action, rounds, bonus, &mut self.popup, ids, server_clock, player.snapshot_clock(build, server_clock)));
             }
@@ -959,6 +986,8 @@ impl Gameplay {
             })),
             "character": player.character().map(Id::to_guid),
             "firingRange": self.stations.as_ref().map(|s| s.targets.state()),
+            "assaultCourse": self.stations.as_ref().and_then(|s| s.course.as_ref()).map(|course| course.state()),
+            "rangeChallenge": self.stations.as_ref().and_then(|s| s.challenge.as_ref()).map(|challenge| challenge.state()),
             "horde": self.stations.as_ref().and_then(|s| s.horde.as_ref()).map(|horde| horde.state()),
             "ammunition": player.inventory.ammunition().iter().map(|(item, ammo)|
                 serde_json::json!({"item": item.to_guid(), "clip": ammo.clip, "reserve": ammo.reserve})).collect::<Vec<_>>(),

@@ -388,6 +388,12 @@ pub(super) fn write_components(w: &mut Writer<'_>, components: &[(Id, u8, bool)]
     write_interaction_records(w, &records);
 }
 
+/// Props whose interaction is in `state`, and whether they take interactions.
+pub(super) fn write_prop_states(w: &mut Writer<'_>, props: &[Id], state: i32, enabled: bool) {
+    let records: Vec<_> = props.iter().map(|&prop| (prop, 0, state, enabled, 0)).collect();
+    write_interaction_records(w, &records);
+}
+
 fn write_interaction_records(w: &mut Writer<'_>, records: &[(Id, u8, i32, bool, u32)]) {
     w.int(0); // Persistent state group.
     w.uint(INTERACTIONS);

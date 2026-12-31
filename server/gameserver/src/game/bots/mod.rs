@@ -30,7 +30,7 @@ use super::match_world::Plan;
 use super::world::{World, WorldKind};
 use super::{ClientEvent, Member, practice};
 
-pub use brain::{Brain, CROUCHED_SCALE, ControlMode, ForceUse, Roam, Soldier};
+pub use brain::{Brain, CROUCHED_SCALE, ControlMode, Drill, ForceUse, Roam, Soldier};
 
 /// Bot connection numbers stay clear of QUIC's connection IDs.
 static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
@@ -271,7 +271,6 @@ impl Roster {
 /// without players the original's hero bots.
 pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into<Preset>, heroes: bool, roster: &mut Roster, log: EventLog)
     -> anyhow::Result<Member> {
-    let bots = &content::get().bots;
     let team = index % 2;
     let side = if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo };
     // The first sector belongs to the side that attacks first, which is Bravo in Defuse.
@@ -279,6 +278,24 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     let spawn = plan.loading.spawns.get(plan.mode.base()).context("the mode's initial spawns are not reconstructed")?[sector]
         .get(index / 2).copied().context("the bot's slot has no spawn")?;
     let plan = Plan { team: side, slot: index / 2, spawn, ..plan };
+    recruit(build, Some(plan), side, spawn, preset, heroes, roster, log)
+}
+
+/// A bot of `side` that does a drill at `spawn` in the Practice Zone, ready and with its kit chosen.
+pub fn practice_member(build: &'static Build, side: super::team::Team, spawn: content::Spawn, drill: Drill, roster: &mut Roster, log: EventLog) -> anyhow::Result<Member> {
+    let mut member = recruit(build, None, side, spawn, Preset::Fixed(Difficulty::Medium), false, roster, log)?;
+    member.brain.as_mut().expect("a bot").set_drill(drill);
+    let gameplay = member.gameplay.as_mut().expect("a bot plays");
+    gameplay.player.set_infinite_ammo(build, true, &member.ids); // A bot has no client: nothing to send.
+    Ok(member)
+}
+
+/// A bot of a match with its `plan`, or of the Practice Zone.
+#[allow(clippy::too_many_arguments)]
+fn recruit(build: &'static Build, plan: Option<Plan>, side: super::team::Team, spawn: content::Spawn, preset: impl Into<Preset>, heroes: bool,
+    roster: &mut Roster, log: EventLog) -> anyhow::Result<Member> {
+    let bots = &content::get().bots;
+    let team = side as usize;
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;
@@ -289,20 +306,28 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     let admission = Admission::bot(&build.app_build_id, crate::tickets::Player {
         profile: format!("{}{:04x}{:08x}", bots.profile_prefix, pick.name, conn & 0xffff_ffff),
         name: bots.name(pick.name).to_owned() });
-    let world = World { kind: WorldKind::Match, map: plan.map.world };
+    let world = match plan {
+        Some(plan) => World { kind: WorldKind::Match, map: plan.map.world },
+        None => World { kind: WorldKind::Practice, map: content::get().practice_zone.map },
+    };
     let data = crate::backend::PlayerData { outfits: [(look.character, look.outfit)].into(), ..Default::default() };
     let mut member = Member::new(build, world, IdTable::default(), admission, log, conn, practice::Settings::default(),
-        data, Vec::new()).with_match(plan);
+        data, Vec::new());
+    if let Some(plan) = plan { member = member.with_match(plan); }
+    member.team = Some(side);
     member.bootstrap()?;
     let now = member.server_clock();
     member.on_player_ready(now).context("a new bot is ready")?;
+    if plan.is_none() { member.gameplay.as_mut().expect("a bot plays").place_practice_bot(spawn); }
 
     let abilities: Vec<Id> = content::get().faction(look.faction).context("bot faction")?.abilities.iter().copied()
-        .filter(|ability| build.ability_mechanics.contains(ability)).collect();
+        .filter(|ability| build.ability_mechanics.contains(ability))
+        // Hijack needs a player's device to work on; in Practice a bot shows its ability without one.
+        .filter(|&ability| plan.is_some() || !matches!(content::get().ability(ability).and_then(|data| data.mechanic), Some(content::Mechanic::Hijack(_)))).collect();
     anyhow::ensure!(!abilities.is_empty(), "bot faction {} has no supported ability", look.faction);
     let ability = abilities[brain.pick(abilities.len())];
     let snipers = roster.snipers[team];
-    let loadout = bot_loadout(build, bots, difficulty, &plan, team, roster, &mut brain);
+    let loadout = bot_loadout(build, bots, difficulty, plan.as_ref().map_or(0., map_span), team, roster, &mut brain);
     brain.place = Some(Place { name: pick.name, look: pick.index, sniper: roster.snipers[team] > snipers });
     let gameplay = member.gameplay.as_mut().expect("a match member plays");
     gameplay.player.choose_kit(look.faction, ability, look.character);
@@ -336,9 +361,8 @@ fn map_span(plan: &Plan) -> f32 {
     (max_x - min_x).hypot(max_z - min_z)
 }
 
-fn bot_loadout(build: &Build, bots: &content::Bots, difficulty: Difficulty, plan: &Plan, team: usize,
+fn bot_loadout(build: &Build, bots: &content::Bots, difficulty: Difficulty, span: f32, team: usize,
     roster: &mut Roster, brain: &mut Brain) -> content::Loadout {
-    let span = map_span(plan);
     // Tiny CQB maps (e.g. Rockefeller Center ~104m): no snipers.
     // Small/medium/large maps: progressively lower sniper weight and cap at 1 sniper per team.
     let (sniper_weight, max_snipers) = if span < 115. {
@@ -412,6 +436,11 @@ pub struct LazyRoam {
 }
 
 impl LazyRoam {
+    /// Without goals, for bots that stay where they are.
+    pub fn idle() -> Self {
+        Self { started: super::time::now(), roam: Roam::new(Vec::new(), Ledges::default()), pending: None }
+    }
+
     pub fn start(build: &'static Build, plan: Plan) -> Self {
         let (sender, pending) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = sender.send(roam(build, &plan)); });
@@ -585,7 +614,7 @@ mod tests {
             let mut roster = Roster::default();
             for slot in 0..12u64 {
                 let mut brain = Brain::new(Difficulty::Medium, seed * 100 + slot);
-                let loadout = bot_loadout(build, bots, Difficulty::Medium, &rock_plan, (slot % 2) as usize, &mut roster, &mut brain);
+                let loadout = bot_loadout(build, bots, Difficulty::Medium, map_span(&rock_plan), (slot % 2) as usize, &mut roster, &mut brain);
                 assert!(!is_sniper(build, loadout.primary.item_type), "Rockefeller Center should not assign sniper primaries");
             }
         }
@@ -597,7 +626,7 @@ mod tests {
             for slot in 0..12u64 {
                 let team = (slot % 2) as usize;
                 let mut brain = Brain::new(Difficulty::Medium, seed * 100 + slot);
-                let loadout = bot_loadout(build, bots, Difficulty::Medium, &zoo_plan, team, &mut roster, &mut brain);
+                let loadout = bot_loadout(build, bots, Difficulty::Medium, map_span(&zoo_plan), team, &mut roster, &mut brain);
                 if is_sniper(build, loadout.primary.item_type) {
                     counts[team] += 1;
                     saw_sniper = true;

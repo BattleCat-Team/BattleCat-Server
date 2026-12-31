@@ -1,5 +1,5 @@
 use super::*;
-use super::super::skills::ballistic::{distance, soldier};
+use super::super::{practice_courses::TARGET_RADIUS, skills::ballistic::{distance, soldier}};
 
 /// A hostile defensive barrier (Mag Barrier) or Aegis dome intercepted along a segment.
 #[derive(Debug, Clone, Copy)]
@@ -120,7 +120,8 @@ impl Instance {
     }
 
     pub(super) fn turrets(&mut self) {
-        let opened = self.opened_checkpoints();
+        // Practice has no baked collision; its turrets see everyone in range.
+        let (opened, practice) = (self.opened_checkpoints(), self.is_practice());
         let smoke_clouds: Vec<_> = self.members.iter_mut().flat_map(|seat| {
             let (build, now) = (seat.member.build, seat.member.server_clock());
             let clouds = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now));
@@ -146,11 +147,11 @@ impl Instance {
                 if !player.alive() || !player.can_be_tech_targeted(member.build) { return None; }
                 // Match player-name visibility (`sees`: `SIGHT_POINTS` + `blocked_beyond_panes` + smoke)
                 // with crouched height scaling and a `Query::Shot` check so turrets don't shoot through solid glass/cover.
-                let map = collision?;
+                if collision.is_none() && !practice { return None; }
                 let scale = if player.crouched { super::super::bots::CROUCHED_SCALE } else { 1. };
                 let impact = super::SIGHT_POINTS.into_iter().map(|height| above(player.position.position, height * scale))
-                    .find(|&point| !map.blocked_beyond_panes(origin, point, Query::Sight)
-                        && !map.blocked_beyond_panes(origin, point, Query::Shot)
+                    .find(|&point| collision.is_none_or(|map| !map.blocked_beyond_panes(origin, point, Query::Sight)
+                            && !map.blocked_beyond_panes(origin, point, Query::Shot))
                         && !smoke_clouds.iter().any(|&(at, cloud)| cloud.hides(at, origin, point)))?;
                 let range = distance(origin, impact);
                 (range <= turret.range).then_some((index, impact, range))
@@ -206,7 +207,7 @@ impl Instance {
     }
 
     pub(super) fn ballistic_weapons(&mut self) {
-        let opened = self.opened_checkpoints();
+        let (opened, practice) = (self.opened_checkpoints(), self.is_practice());
         for source in 0..self.members.len() {
             let member = &mut self.members[source].member;
             let (now, team) = (member.server_clock(), member.team);
@@ -215,6 +216,8 @@ impl Instance {
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let collision = collision.as_ref();
             let build = member.build;
+            // Practice has no baked collision, but the navigation knows its floors.
+            let floor = if practice { super::super::navigation::for_practice(build) } else { None };
             let mut active = Vec::new();
             for mut flight in flights {
                 let blast = build.blasts.contains_key(&flight.weapon);
@@ -222,7 +225,7 @@ impl Instance {
                 while flight.stepped < now && !flight.expired(flight.stepped) && !finished {
                     let from = flight.position;
                     let to = flight.advance(now);
-                    let wall = collision.and_then(|map| map.contact(from, to, Query::Shot));
+                    let wall = collision.and_then(|map| map.contact(from, to, Query::Shot)).or_else(|| floor_contact(from, to, floor?.floor_below(from)?[1]));
                     let mut end = wall.map_or(to, |(point, _)| point);
                     let defense = self.segment_defense_hit(team, None, from, end);
                     if let Some(hit) = defense {
@@ -265,6 +268,8 @@ impl Instance {
                         }
                     }
                     if finished { break; }
+                    let radius = flight.config.radius + TARGET_RADIUS;
+                    self.strike_course(source, |centre| segment_distance(centre, from, end) <= radius);
                     flight.position = end;
                     if let Some(hit) = defense {
                         self.damage_defense_hit(source, hit, flight.damage(), flight.weapon);
@@ -379,6 +384,7 @@ impl Instance {
                 let now = self.members[thrower].member.server_clock();
                 let gameplay = self.members[thrower].member.gameplay.as_mut().expect("checked above");
                 gameplay.player.abilities.resolve_hit(index, victim, now);
+                if direct.is_some() && victim.is_none() { self.strike_course(thrower, |centre| distance(centre, stuck.position) <= THROWN_REACH); }
                 self.log.event("sticky-hit", json!({"instance": self.id, "thrower": thrower, "victim": victim.map(|(victim, _)| victim)}));
             }
         }
@@ -409,6 +415,9 @@ impl Instance {
                             self.damage_player(source, victim, weapon, PlayerHit { origin: grenade.origin, impact,
                                 part: TargetPart::Body, amount: direct.damage, rewind: 0, melee: false, hard_headed: false });
                         }
+                    } else {
+                        let landed = grenade.position();
+                        self.strike_course(source, |centre| distance(centre, landed) <= THROWN_REACH);
                     }
                     continue;
                 }
@@ -695,6 +704,7 @@ impl Instance {
         for (victim, amount) in shield_blocks {
             self.credit_shield_block(source, victim, amount);
         }
+        self.blast_course(source, origin, blast);
         for owner in 0..self.members.len() {
             let Some(center) = self.members[owner].member.gameplay.as_ref().and_then(|g| {
                 (g.player.alive()
@@ -745,6 +755,16 @@ impl Instance {
     }
 }
 
+/// Where a segment comes down through a level floor, with the floor's normal.
+fn floor_contact(from: [f32; 3], to: [f32; 3], floor: f32) -> Option<([f32; 3], [f32; 3])> {
+    if from[1] <= floor || to[1] > floor { return None; }
+    let fraction = (from[1] - floor) / (from[1] - to[1]);
+    Some((std::array::from_fn(|i| from[i] + fraction * (to[i] - from[i])), [0., 1., 0.]))
+}
+
+/// How far from the middle of a course target a thrown blade may end that hit it.
+const THROWN_REACH: f32 = TARGET_RADIUS + 0.2;
+
 fn segment_distance(point: [f32; 3], from: [f32; 3], to: [f32; 3]) -> f32 {
     let along = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     let length = along.iter().map(|v| v * v).sum::<f32>();
@@ -781,6 +801,13 @@ fn smoke_status(build: &crate::build::Build, ids: &mut crate::wire::IdTable, inv
 #[cfg(test)]
 mod tests {
     use super::{segment_distance, segment_enters_sphere, Instance};
+
+    #[test]
+    fn a_round_stops_where_it_comes_down_on_the_floor() {
+        assert_eq!(super::floor_contact([0., 26., 0.], [2., 24., 4.], 25.), Some(([1., 25., 2.], [0., 1., 0.])));
+        assert_eq!(super::floor_contact([0., 26., 0.], [2., 25.5, 4.], 25.), None, "still above");
+        assert_eq!(super::floor_contact([0., 24.9, 0.], [2., 24., 4.], 25.), None, "already below");
+    }
 
     #[test]
     fn a_bullet_path_passes_a_point_at_its_closest_approach() {

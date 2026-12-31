@@ -179,6 +179,8 @@ pub struct Form {
     pub practice_players: u32,
     /// [Practice] ZombieHorde: Off, RabbidHunt or Ready.
     pub zombie_horde: String,
+    /// [Practice] AbilityBots: bots stand in the "Abilities & Ultras" area.
+    pub ability_bots: bool,
     /// Impossible player hits count and are only logged ([AntiCheat] HitChecks=Log).
     pub log_hit_checks: bool,
     pub lobby_minutes: u32,
@@ -297,6 +299,7 @@ impl Form {
                 "off" => "Off", "ready" => "Ready", "rabbidhunt" => "RabbidHunt",
                 _ => return Err("[Practice] ZombieHorde must be Off, RabbidHunt or Ready".to_owned()),
             }.to_owned(),
+            ability_bots: flag(settings, "AbilityBots", true)?,
             log_hit_checks: text("HitChecks", "Block").eq_ignore_ascii_case("log"),
             voting_seconds: number(settings, "VotingSeconds", 25)?,
             player_wait_seconds: number(settings, "PlayerWaitSeconds", number(settings, "PostVoteWaitSeconds", 30)?)?,
@@ -405,6 +408,7 @@ impl Form {
         settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
         settings.set("Practice", "PlayersPerWorld", self.practice_players.to_string());
         settings.set("Practice", "ZombieHorde", self.zombie_horde.clone());
+        settings.set("Practice", "AbilityBots", self.ability_bots.to_string());
         settings.set("AntiCheat", "HitChecks", if self.log_hit_checks { "Log" } else { "Block" }.to_owned());
         settings.set("Matches", "VotingSeconds", self.voting_seconds.to_string());
         settings.set("Matches", "PlayerWaitSeconds", self.player_wait_seconds.to_string());

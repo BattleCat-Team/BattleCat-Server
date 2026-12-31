@@ -185,7 +185,8 @@ fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Se
         Some("ready") => ZombieHorde::Ready,
         Some(_) => anyhow::bail!("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE must be Off, RabbidHunt or Ready"),
     };
-    Ok(Settings { session, loadout_change, players_per_world, zombie_horde })
+    let ability_bots = bool_flag(text("XD_GAMESERVER_PRACTICE_ABILITY_BOTS").as_deref(), "XD_GAMESERVER_PRACTICE_ABILITY_BOTS", true)?;
+    Ok(Settings { session, loadout_change, players_per_world, zombie_horde, ability_bots })
 }
 
 fn matchmaking_key(text: Option<&str>) -> anyhow::Result<[u8; 32]> {
@@ -221,12 +222,13 @@ mod tests {
         assert_eq!(practice(&[]).unwrap(), Settings::default());
         let settings = practice(&[("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "15"),
             ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn"), ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "16"),
-            ("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "Ready")]).unwrap();
+            ("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "Ready"), ("XD_GAMESERVER_PRACTICE_ABILITY_BOTS", "false")]).unwrap();
         assert_eq!(settings, Settings { session: Duration::from_secs(900), loadout_change: LoadoutChange::Respawn, players_per_world: 16,
-            zombie_horde: ZombieHorde::Ready });
+            zombie_horde: ZombieHorde::Ready, ability_bots: false });
         for (name, value) in [("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "0"), ("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "1441"),
             ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later"), ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "0"),
-            ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "65"), ("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "on")] {
+            ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "65"), ("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "on"),
+            ("XD_GAMESERVER_PRACTICE_ABILITY_BOTS", "many")] {
             assert!(practice(&[(name, value)]).is_err(), "{name}={value}");
         }
     }

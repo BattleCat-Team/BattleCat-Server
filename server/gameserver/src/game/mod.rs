@@ -36,6 +36,7 @@ pub(crate) mod playlists;
 pub mod practice;
 pub mod progression;
 pub(crate) mod gameplay;
+mod practice_courses;
 mod practice_horde;
 mod practice_stations;
 mod practice_targets;

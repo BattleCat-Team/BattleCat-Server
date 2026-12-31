@@ -2666,6 +2666,9 @@ fn practice_settings(ui: &mut egui::Ui, form: &mut Form) {
             &[("Off", "Off"), ("RabbidHunt", "After the Rabbid hunt"), ("Ready", "Ready at once")].map(|(key, name)| (key.to_owned(), name)))
             .on_hover_text("The unreleased Season 3 easter egg in the Practice Zone. Its buttons start the zombie \
                 waves; with the Rabbid hunt they work only after a player shot the nine Rabbids.");
+        row(ui, "Ability zone bots", |ui| ui.checkbox(&mut form.ability_bots, ""))
+            .on_hover_text("Three allies and three enemies to try abilities and ultras on, in the Practice Zone's \
+                closed Abilities & Ultras area (Season 3).");
     });
 }
 

@@ -51,6 +51,12 @@ type Point = [f32; 3];
 static MAPS: OnceLock<HashMap<(&'static str, &'static str), Navigation>> = OnceLock::new();
 /// The Practice Zone's file name: its world's "Shooting Range" subnavmesh layer at the Practice profile's state.
 const PRACTICE: &str = "practice";
+/// The edges of the floor on both sides of the Abilities & Ultras entrance. The navigation was built with the area
+/// closed, so it has a gap where the wall stood.
+const ABILITY_AREA_ENTRANCE: [[Point; 2]; 2] = [
+    [[-751.88, 25.02, 272.], [-748.68, 25.02, 272.]],
+    [[-751.84, 25.02, 272.96], [-748.76, 25.02, 272.88]],
+];
 /// Roam goals on floors this far apart stay apart.
 const FLOOR_HEIGHT: f32 = 2.5;
 /// A roam cell needs this much floor; slivers along walls make poor goals.
@@ -93,7 +99,9 @@ pub fn load(data: &Path) -> anyhow::Result<()> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
             };
-            maps.insert((build.name.as_str(), key), Navigation::read_filtered(&bytes, loading).with_context(|| format!("invalid {}", path.display()))?);
+            let mut navigation = Navigation::read_filtered(&bytes, loading).with_context(|| format!("invalid {}", path.display()))?;
+            if key == PRACTICE { navigation.bridge(ABILITY_AREA_ENTRANCE); }
+            maps.insert((build.name.as_str(), key), navigation);
         }
     }
     MAPS.set(maps).map_err(|_| anyhow::anyhow!("navigation is already loaded"))
@@ -248,19 +256,49 @@ impl Navigation {
                 }
             }
         }
-        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-        for (index, triangle) in triangles.iter().enumerate() {
-            let min_p = std::array::from_fn(|axis| triangle.points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min));
-            let max_p = std::array::from_fn(|axis| triangle.points.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max));
-            let lo = grid_cell(min_p);
-            let hi = grid_cell(max_p);
-            for x in lo.0..=hi.0 {
-                for z in lo.1..=hi.1 {
-                    grid.entry((x, z)).or_default().push(index);
-                }
+        let mut navigation = Self { triangles, links, grid: HashMap::new() };
+        for index in 0..navigation.triangles.len() { navigation.enter_grid(index); }
+        Ok(navigation)
+    }
+
+    fn enter_grid(&mut self, index: usize) {
+        let points = self.triangles[index].points;
+        let lo = grid_cell(std::array::from_fn(|axis| points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min)));
+        let hi = grid_cell(std::array::from_fn(|axis| points.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max)));
+        for x in lo.0..=hi.0 {
+            for z in lo.1..=hi.1 {
+                self.grid.entry((x, z)).or_default().push(index);
             }
         }
-        Ok(Self { triangles, links, grid })
+    }
+
+    /// The triangle with this boundary edge, and the corner opposite it.
+    fn boundary(&self, edge: [Point; 2]) -> Option<(usize, usize)> {
+        let same = |a: Point, b: Point| distance_sq(a, b) < 1e-4;
+        self.triangles.iter().enumerate().find_map(|(index, triangle)| {
+            (0..3).find(|&corner| {
+                let (a, b) = (triangle.points[(corner + 1) % 3], triangle.points[(corner + 2) % 3]);
+                triangle.neighbors[corner].is_none() && (same(a, edge[0]) && same(b, edge[1]) || same(a, edge[1]) && same(b, edge[0]))
+            }).map(|corner| (index, corner))
+        })
+    }
+
+    /// Joins two boundary edges, given in the same direction, with floor. Returns whether the navigation has both.
+    fn bridge(&mut self, [near, far]: [[Point; 2]; 2]) -> bool {
+        let (Some(from), Some(to)) = (self.boundary(near), self.boundary(far)) else { return false };
+        let first = self.triangles.len();
+        let floor = |points: [Point; 3], neighbors| Triangle {
+            points,
+            centre: std::array::from_fn(|axis| points.iter().map(|p| p[axis]).sum::<f32>() / 3.),
+            neighbors,
+        };
+        self.triangles.push(floor([near[0], near[1], far[1]], [None, Some(first + 1), Some(from.0)]));
+        self.triangles.push(floor([near[0], far[1], far[0]], [Some(to.0), None, Some(first)]));
+        self.triangles[from.0].neighbors[from.1] = Some(first);
+        self.triangles[to.0].neighbors[to.1] = Some(first + 1);
+        self.enter_grid(first);
+        self.enter_grid(first + 1);
+        true
     }
 
     #[cfg(test)]
@@ -976,6 +1014,31 @@ mod tests {
                 assert!(!mesh.triangles.is_empty(), "{}", path.display());
             }
         }
+    }
+
+    #[test]
+    fn a_bridge_joins_floor_on_both_sides_of_a_gap() {
+        let vertices = vec![[0., 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.], [0., 0., 3.], [2., 0., 3.], [2., 0., 5.], [0., 0., 5.]];
+        let mut mesh = Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], Vec::new()).unwrap();
+        let (from, to) = ([1., 0., 0.5], [1., 0., 4.5]);
+        assert!(mesh.route(from, to).last().unwrap()[2] <= 2.01, "the gap stops the route");
+        assert!(!mesh.bridge([[[0., 0., 2.], [2., 0., 2.]], [[0., 0., 9.], [2., 0., 9.]]]), "no such edge");
+        assert!(mesh.bridge([[[0., 0., 2.], [2., 0., 2.]], [[0., 0., 3.], [2., 0., 3.]]]));
+        assert!(distance(*mesh.route(from, to).last().unwrap(), to) < 0.01);
+        assert!(distance(*mesh.route(to, from).last().unwrap(), from) < 0.01, "and back");
+        assert!(mesh.snap([1., 0., 2.5]).is_some_and(|at| (at[2] - 2.5).abs() < 0.01), "the bridge is floor");
+    }
+
+    #[test]
+    #[ignore = "requires the installed data packs"]
+    fn the_practice_navigation_leads_into_the_ability_area() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/navigation/season3/practice.bcnav");
+        let mut mesh = Navigation::read(&std::fs::read(path).unwrap()).unwrap();
+        let (lobby, hall) = ([-745., 25.14, 285.], [-747.3, 25.5, 252.]);
+        assert!(distance(*mesh.route(lobby, hall).last().unwrap(), hall) > 2., "closed as built");
+        assert!(mesh.bridge(ABILITY_AREA_ENTRANCE));
+        assert!(distance(*mesh.route(lobby, hall).last().unwrap(), hall) < 0.6);
+        assert!(distance(*mesh.route(hall, lobby).last().unwrap(), lobby) < 0.6);
     }
 
     fn courtyard() -> Navigation {

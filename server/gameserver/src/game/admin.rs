@@ -92,6 +92,8 @@ pub enum Command {
     /// Shows a stand-in beside the Practice entry that replays the player's own input this far
     /// from them.
     Mirror([f32; 3]),
+    /// What the bots of Practice's "Abilities & Ultras" area do; none for the next behaviour.
+    AbilityZone(Option<super::instance::Behaviour>),
     /// Grants the other players' soldiers in this player's view their loadout again.
     Redress,
 }
@@ -191,6 +193,9 @@ impl Command {
             ("mirror", []) => Self::Mirror([3.0, 0.0, 0.0]),
             ("mirror", [x, y, z]) => Self::Mirror([finite(x)?, finite(y)?, finite(z)?]),
             ("redress", []) => Self::Redress,
+            ("abilityzone", ["next"]) => Self::AbilityZone(None),
+            ("abilityzone", [name]) => Self::AbilityZone(Some(super::instance::Behaviour::named(name)
+                .context("abilityzone takes next, static, shooting, running or skills")?)),
             ("bot", [role, place @ ..]) if matches!(place.len(), 0 | 3 | 4) => {
                 let role = role.parse::<i32>().ok().filter(|role| (0..=7).contains(role)).context("the agent kind is a number from 0 to 7")?;
                 Self::Bot(role, match place { [x, y, z, heading @ ..] => Some(position(x, y, z, heading)?), _ => None })
@@ -205,7 +210,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "ammo" | "botammo" | "bots" | "botctl" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "ammo" | "botammo" | "bots" | "botctl" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress" | "abilityzone", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -312,7 +317,8 @@ impl Member {
         }
         let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
-            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) | Command::Bots(_) | Command::BotControl { .. } => unreachable!("the instance handles world commands"),
+            Command::Score(..) => bail!("score requires a match world"),
+            Command::Team(_) | Command::TeamSync | Command::BotAmmo(_) | Command::Bots(_) | Command::BotControl { .. } | Command::AbilityZone(_) => unreachable!("the instance handles world commands"),
             Command::FastMatch => bail!("fastmatch requires a match world"),
             Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
             Command::InfiniteAmmo(enabled) => practice.player.set_infinite_ammo(build, *enabled, ids),
