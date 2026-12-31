@@ -114,14 +114,14 @@ impl Editor {
                             if catalog.features.iter().any(|f| f == "playPvE") { ui.selectable_value(&mut draft.screen, 6, "Vs Bots"); }
                             if catalog.features.iter().any(|f| f == "playHighlightedMode") { ui.selectable_value(&mut draft.screen, 7, "Tactical"); }
                         }); ui.end_row();
-                        let maximum = if draft.screen == 6 { 6 } else { 12 };
+                        let maximum = if draft.screen == 6 { 6 } else { 24 };
                         draft.maximum_players = draft.maximum_players.min(maximum);
                         draft.minimum_players = draft.minimum_players.min(draft.maximum_players);
                         ui.label("Minimum players").on_hover_text("The lobby becomes ready at this count. Map handoff is the next development step.");
                         ui.add(egui::DragValue::new(&mut draft.minimum_players).range(2..=draft.maximum_players)); ui.end_row();
                         ui.label("Player limit");
                         egui::ComboBox::from_id_salt("playlist-capacity").selected_text(draft.maximum_players.to_string()).show_ui(ui, |ui| {
-                            for n in [2,4,6,8,10,12].into_iter().filter(|n| *n <= maximum) { ui.selectable_value(&mut draft.maximum_players, n, n.to_string()); }
+                            for n in [2,4,6,8,10,12,16,20,24].into_iter().filter(|n| *n <= maximum) { ui.selectable_value(&mut draft.maximum_players, n, n.to_string()); }
                         });
                         draft.minimum_players = draft.minimum_players.min(draft.maximum_players); ui.end_row();
                     });

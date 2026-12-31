@@ -1,6 +1,7 @@
 "use strict";
 // Chooses the player whose PC runs a match, connects the others to it and ends the match when it goes away.
 const { XpGuard } = require("./xp-guard.cjs");
+const { MAX_PLAYERS } = require("../match-catalog.cjs");
 
 const CANDIDATES = 3;
 /// Direct connections normally come up within a few round trips; slower ones count as failed.
@@ -281,7 +282,7 @@ class Hosts {
   reportProgress(host, { match, players }) {
     const hosted = this.hosted.get(match);
     if (hosted?.host !== host || !players || typeof players !== "object") return;
-    for (const [profile, earned] of Object.entries(players).slice(0, 12))
+    for (const [profile, earned] of Object.entries(players).slice(0, MAX_PLAYERS))
       if (hosted.accounts.has(profile) && !hosted.finished.has(profile)) hosted.progress.set(profile, earned);
   }
 

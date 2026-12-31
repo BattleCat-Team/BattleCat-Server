@@ -33,7 +33,7 @@ pub struct Placement {
 fn searched() -> bool { true }
 
 /// The most players of one team, bots included. With more than about 50 bots the server falls behind its tick rate.
-pub const TEAM_LIMIT: usize = 24;
+pub const TEAM_LIMIT: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
@@ -119,7 +119,7 @@ impl Plan {
     /// the menu did not offer must supply it.
     pub fn playlist(&self) -> Definition {
         Definition { key: self.mode.key.clone(), id: self.playlist, name: self.mode.name.clone(), label: self.mode.label,
-            label_version: self.mode.label_version, screen: 3, minimum_players: 2, maximum_players: 2 * TEAM_LIMIT as u32,
+            label_version: self.mode.label_version, screen: 3, minimum_players: 2, maximum_players: self.capacity as u32,
             items: vec![DefinitionItem { name: self.map.name.clone(), map: self.map.id, mode: self.mode.id,
                 variant: self.mode.variant_type }] }
     }
@@ -136,8 +136,8 @@ impl Plan {
     }
 
     fn teams(&self) -> [TeamLayout<'static>; 2] {
-        // Bots can be added beyond the match's own capacity.
-        let capacity = TEAM_LIMIT as i32;
+        // Bots that were added beyond it do not count.
+        let capacity = (self.capacity / 2) as i32;
         [TeamLayout { name: "Alpha", capacity, bots: &[] }, TeamLayout { name: "Bravo", capacity, bots: &[] }]
     }
 }
@@ -188,8 +188,6 @@ pub(super) struct Flow {
     streak_overtime: bool,
     /// Last late-join eligibility reported to the proxy.
     late_join_reported: Option<bool>,
-    /// The host added more players than the match is made for: their kills would reach the score limit within a minute.
-    only_time_ends: bool,
 }
 
 /// Team Elimination's trophy in the running round.
@@ -254,7 +252,7 @@ impl Flow {
             trophy: plan.rules.trophy.as_ref().map(|rules| Trophy { rules, stage: TrophyStage::Hidden, won: false,
                 position: plan.loading.team_elimination.as_ref().expect("admitted with a trophy position").trophy }),
             last_capture_activity: None, overtime: None, paused_at: None, hold_expiry: false, streak_overtime: false,
-            late_join_reported: None, only_time_ends: false,
+            late_join_reported: None,
             game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
             round_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
     }
@@ -265,9 +263,6 @@ impl Flow {
         self.round_duration = self.game_duration;
         self.resend = true;
     }
-
-    /// Lets only the clock end a match that otherwise ends at a number of points.
-    pub fn play_out(&mut self) { self.only_time_ends = true; }
 
     /// Gives the running match `left` from now on.
     pub fn set_time_left(&mut self, now: Instant, left: Duration) -> anyhow::Result<Snapshot> {
@@ -621,7 +616,7 @@ impl Flow {
             } else if self.rules.attack_defend {
                 self.attack_won()
             } else {
-                !self.only_time_ends && self.scores.iter().any(|&score| score >= self.rules.score_limit)
+                self.scores.iter().any(|&score| score >= self.rules.score_limit)
             };
             let time_expired = self.paused_at.is_none()
                 && (elapsed >= self.game_duration || self.time_to_beat().is_some_and(|limit| elapsed >= limit));
@@ -741,7 +736,7 @@ mod tests {
             let lists = crate::game::playlists::offered(std::slice::from_ref(&offered));
             assert_eq!(lists[1].uid, plan.mode.playlist);
             assert!(ids.index(plan.mode.playlist).is_some());
-            assert_eq!(lists[1].teams.iter().map(|team| team.capacity).sum::<i32>(), 2 * TEAM_LIMIT as i32);
+            assert_eq!(lists[1].teams.iter().map(|team| team.capacity).sum::<i32>(), 12);
         }
     }
 

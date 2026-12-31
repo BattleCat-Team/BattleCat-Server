@@ -526,6 +526,11 @@ test("equal teams get the closest skill rating, with parties together", () => {
   const teams = placeTeams(party, 12).map(p => p.team);
   assert.equal(teams[0], teams[1]);
   assert.deepEqual(teams, [0, 0, 0, 1, 1, 1], "a lead is worth less than equal teams");
+  const large = placeTeams([...Array.from({ length: 18 }, (_, i) => ({ rating: 100 + i })), ...Array.from({ length: 6 }, () => ({ partyId: "six", rating: 100 }))], 24);
+  assert.deepEqual(large.map(p => p.team).sort().join(""), "0".repeat(12) + "1".repeat(12));
+  assert.equal(new Set(large.slice(18).map(p => p.team)).size, 1);
+  assert.equal(new Set(large.map(p => `${p.team}/${p.slot}`)).size, 24);
+  assert.equal(large[0].team, 0);
   assert.deepEqual(placeTeams(Array.from({ length: 5 }, () => ({ rating: 150 })), 12).map(p => p.team), [0, 1, 0, 1, 0]);
 });
 
