@@ -1144,27 +1144,29 @@ impl Instance {
         };
         // `scr_pvp_gm_017` drops the detonator where a teleport starts.
         if chosen.is_some() { self.lose_detonator(conn, [eye[0], eye[1] - EYE_HEIGHT, eye[2]]); }
-        let valid: Vec<_> = chosen.iter().map(|&(_, target, _)| target).collect();
         let member = &mut self.members[index].member;
         if let Some((_, _, at)) = chosen {
             let gameplay = member.gameplay.as_mut().expect("a teleporter plays");
             let from = gameplay.player.position.position;
             gameplay.grant_teleport(distance(from, at) + 2.);
-            // The user lands `TeleportOffset` (1 m) short of the target on the line between them, facing it.
+            // The user lands `TeleportOffset` (1 m) short of the target on the line between them, looking where they did.
             let (dx, dz) = (at[0] - from[0], at[2] - from[2]);
             let flat = (dx * dx + dz * dz).sqrt();
             if flat > TELEPORT_OFFSET {
                 let (ux, uz) = (dx / flat, dz / flat);
                 let position = [at[0] - ux * TELEPORT_OFFSET, at[1], at[2] - uz * TELEPORT_OFFSET];
-                gameplay.teleport_to(crate::content::Spawn { position, angle: ux.atan2(uz) });
+                gameplay.teleport_to(crate::content::Spawn { position, angle: gameplay.player.position.angle });
             }
         }
+        // The reply names no target, also for an accepted one: a named one starts the client's DashToTarget,
+        // which turns the camera onto the target and leaves it there.
         if let Some(event) = member.build.events.validate_targets {
             let mut frames = super::events::announce(member.build, &mut member.ids, &[targets.instance]);
-            frames.extend(targets.reply(event, &valid, &member.ids));
+            frames.extend(targets.reply(event, &[], &member.ids));
             self.members[index].send(("teleport-targets", frames), &self.log);
         }
-        self.log.event("teleport-targets", json!({"instance": self.id, "conn": conn, "candidates": targets.entities.len(), "valid": valid.len()}));
+        self.log.event("teleport-targets", json!({"instance": self.id, "conn": conn, "candidates": targets.entities.len(),
+            "valid": usize::from(chosen.is_some())}));
         if let Some((victim, (_, position), at)) = chosen {
             let victim = self.members[victim].member.conn();
             let gameplay = self.members[index].member.gameplay.as_mut().expect("a teleporter plays");
