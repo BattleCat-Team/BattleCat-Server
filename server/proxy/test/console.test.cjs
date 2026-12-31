@@ -45,9 +45,10 @@ test("host match commands prepare, edit and cancel a lobby through the loopback 
   const state = { matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000, playerWaitMs: 0 }) };
   const { socket } = await connect(t, state);
   async function ask(command) {
-    const answer = once(socket, "data");
     socket.write(command + "\n");
-    return (await answer)[0];
+    let answer = "";
+    while (!answer.endsWith("\n")) answer += (await once(socket, "data"))[0];
+    return answer;
   }
   const created = JSON.parse((await ask("match-create main_1963 tdm arena 4")).slice(3));
   assert.equal(created.capacity, 4);
