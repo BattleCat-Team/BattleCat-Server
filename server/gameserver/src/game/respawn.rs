@@ -10,6 +10,11 @@ use crate::content::Spawn;
 /// within 20 m it outweighs an enemy's line of sight, which costs the same at any range.
 const CLOSE_ENEMY_PENALTY: &[(f32, f32)] = &[(0., -2000.), (10., -1200.), (20., -600.), (30., 0.)];
 
+/// How far from every living enemy a respawn stays where the map allows it, so that a fight is some seconds away
+/// (a server rule, not in the client data). The presets alone let a held point and a teammate outweigh an enemy
+/// 20 m away. Without a point this far, the next distance counts.
+const CLEARANCE: &[f32] = &[40., 30., 20.];
+
 /// What the presets weigh a spawn point by.
 pub struct Scene<'a> {
     pub team: Team,
@@ -33,28 +38,34 @@ pub struct Choice {
     pub weight: f32,
     /// The point is in a sector that counts as safe.
     pub safe: bool,
+    /// The distance every living enemy is kept at; none when the map had no such point.
+    pub clearance: Option<f32>,
 }
 
 /// Picks one of the safe sectors by their weights and takes its best point; without a safe sector, the best point of all.
+/// Points clear of the enemy come first.
 pub fn choose(preset: &RespawnPreset, sectors: &[(&[Spawn], SectorRule)], scene: &Scene, random: impl Fn(usize) -> usize) -> Choice {
     let weighed: Vec<(Vec<(Spawn, f32)>, SectorRule)> = sectors.iter().map(|&(points, rule)|
         (points.iter().map(|&spawn| (spawn, weigh(preset, spawn.position, scene))).collect(), rule)).collect();
+    let keeps = |spawn: Spawn, range: f32| nearest(spawn.position, scene.enemies.iter().map(|enemy| enemy.0)).is_none_or(|d| d >= range);
+    let clearance = CLEARANCE.iter().copied().find(|&range| weighed.iter().any(|(points, _)| points.iter().any(|&(spawn, _)| keeps(spawn, range))));
+    let clear = |point: &(Spawn, f32)| clearance.is_none_or(|range| keeps(point.0, range));
     let safe: Vec<_> = weighed.iter().filter(|(points, rule)| {
         let hazards = points.iter().filter(|(_, weight)| *weight < preset.safe_weight).count();
         // A few sectors have no more points than their limit, so they would stay safe with an enemy in sight of each point.
-        rule.weight > 0 && hazards <= rule.unsafe_points && (hazards < points.len() || preset.enemy.is_empty())
+        rule.weight > 0 && hazards <= rule.unsafe_points && (hazards < points.len() || preset.enemy.is_empty()) && points.iter().any(clear)
     }).collect();
     let mut draw = random(safe.iter().map(|(_, rule)| rule.weight).sum::<usize>().max(1));
     for (points, rule) in safe {
         if draw < rule.weight {
-            let (spawn, weight) = best(points.iter().copied(), &random);
-            return Choice { spawn, weight, safe: true };
+            let (spawn, weight) = best(points.iter().copied().filter(clear), &random);
+            return Choice { spawn, weight, safe: true, clearance };
         }
         draw -= rule.weight;
     }
-    let (spawn, weight) = best(weighed.iter().flat_map(|(points, _)| points).map(|&(spawn, weight)|
+    let (spawn, weight) = best(weighed.iter().flat_map(|(points, _)| points).filter(|&point| clear(point)).map(|&(spawn, weight)|
         (spawn, weight + nearest(spawn.position, scene.enemies.iter().map(|enemy| enemy.0)).map_or(0., |d| eval_curve(d, CLOSE_ENEMY_PENALTY)))), &random);
-    Choice { spawn, weight, safe: false }
+    Choice { spawn, weight, safe: false, clearance }
 }
 
 /// The point with the highest weight, or one of them.
@@ -187,6 +198,17 @@ mod tests {
         scene.sees = &|_, at| at[0] > 20.;
         let choice = choose(preset("Small_DEF"), &[(&near, RULE)], &scene, |_| 0);
         assert_eq!((choice.spawn.position[0], choice.safe), (28., false));
+    }
+
+    #[test]
+    fn a_held_point_and_a_teammate_do_not_draw_a_respawn_beside_an_enemy() {
+        // By the preset alone 25 m from the enemy (+45) beats the far point (-20).
+        let points = row(&[25., 100.]);
+        let mut scene = scene(&[[0., 0., 0.]]);
+        scene.allies = vec![[25., 0., 5.]];
+        scene.points = vec![([25., 0., 0.], Some(Alpha)), ([200., 0., 0.], Some(Bravo))];
+        let choice = choose(preset("Small_DOM"), &[(&points, RULE)], &scene, |_| 0);
+        assert_eq!((choice.spawn.position[0], choice.clearance), (100., Some(40.)));
     }
 
     #[test]

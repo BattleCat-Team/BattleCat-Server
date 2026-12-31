@@ -41,6 +41,8 @@ pub struct Gameplay {
     pub(super) spawn: content::Spawn,
     /// A match respawn point the world chose for the next respawn request.
     pub(super) respawn_at: Option<content::Spawn>,
+    /// The `respawn-chosen` entry of a late joiner's placement, until they are placed.
+    pub(super) placement: Option<(std::time::Instant, serde_json::Value)>,
     /// The server clock when the world first saw this player dead; None while alive.
     pub(super) died_at: Option<u64>,
     /// The dead match player asked to respawn before the respawn delay ended.
@@ -170,7 +172,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, placement: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), flagged_at: None, suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
             initial_spawn: InitialSpawn::Completed, placing_since: None,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
@@ -185,7 +187,7 @@ impl Gameplay {
         player.origin = plan.spawn.position;
         player.abilities.charge_rules = plan.rules.ultimate_charge;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, placement: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), flagged_at: None, suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, preparing: false, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, placing_since: None, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
@@ -428,6 +430,11 @@ impl Gameplay {
         self.initial_spawn == InitialSpawn::WaitingForRound
     }
 
+    /// Whether the player's first placement waits for their character.
+    pub(super) fn awaits_placement(&self) -> bool {
+        self.initial_spawn == InitialSpawn::WaitingForCharacter
+    }
+
     /// Assigns the authored sector for a one-life round and releases queued kit selections.
     pub(super) fn elimination_spawn(&mut self, spawn: content::Spawn, wait: bool) {
         self.spawn = spawn;
@@ -651,9 +658,6 @@ impl Gameplay {
         let player = &mut self.player;
         for request in &batch.equip_requests {
             if !request.c4_swap && request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
-                if player.abilities.flash_shield_active(server_clock) {
-                    player.inventory.bind_sidearm(request.item, request.item_type);
-                }
                 player.inventory.select_weapon(request);
                 if player.inventory.is_c4_detonator(request.item) {
                     echoes.extend(player.abilities.detonate_c4(build, &mut player.inventory, ids, server_clock));
@@ -704,9 +708,6 @@ impl Gameplay {
         let Moment { server_clock, held, .. } = moment;
         let player = &mut self.player;
         let sidearm_drawn = player.abilities.flash_shield_active(server_clock);
-        if action.item_type == super::skills::flash_shield::SIDEARM_ITEM && sidearm_drawn {
-            player.inventory.bind_sidearm(action.item, action.item_type);
-        }
         let skill = player.abilities.equipped.filter(|skill| skill.item == action.item);
         let skill_weapon = player.inventory.is_skill_weapon(action.item);
         if skill_weapon && skill.is_none_or(|skill| skill.expired(server_clock)) && !(player.inventory.is_sidearm(action.item) && sidearm_drawn)
@@ -901,9 +902,11 @@ impl Gameplay {
     fn advance_initial_spawn(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
         let player = &mut self.player;
         if self.initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()) {
-            player.position = self.spawn;
+            // A late joiner's was chosen among the respawn points.
+            let spawn = self.respawn_at.take().unwrap_or(self.spawn);
+            player.position = spawn;
             player.trail.clear();
-            player.position_correction = Some(self.spawn);
+            player.position_correction = Some(spawn);
             self.initial_spawn = InitialSpawn::Placing;
             self.placing_since = Some(std::time::Instant::now());
             // Prestream before placement so `SetPositionAndHeading` clears `+0xC48` and lets the
@@ -1826,6 +1829,45 @@ mod tests {
         let mut unarmed = playing();
         let reply = step(&mut unarmed, season2(), &frame.body, &mut ids(), 100).unwrap().unwrap();
         assert!(!opcodes(&reply).contains(&543) && unarmed.player.abilities.grenades.is_empty());
+    }
+
+    #[test]
+    fn practice_accepts_a_grenade_the_client_resupplied_before_the_server_did() {
+        let mut practice = Gameplay::default();
+        let mut table = ids();
+        practice.on_player_ready(season3(), &table, 0).unwrap();
+        practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap().into(), &mut table).unwrap().unwrap();
+        let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
+        step(&mut practice, season3(), &frame.body, &mut table, 100).unwrap();
+        // The next throw, before the server's own resupply is due.
+        let mut next = practice.player.abilities.grenades[0].request.clone();
+        next.echo.sequence += 1;
+        next.object_ids = [Id { low: 0x9999, high: 1 }, Id::NULL]; // Each throw names a new object.
+        let player = &mut practice.player;
+        assert!(player.abilities.gadget_refill_at.is_some_and(|at| at > 4000));
+        player.abilities.on_throws(season3(), &mut player.inventory, &[next], &mut table, 4000, 4000, [0.; 3]);
+        assert_eq!(player.abilities.take_refused_throw(), None);
+        assert_eq!(player.abilities.grenades.len(), 2);
+    }
+
+    #[test]
+    fn a_refused_throw_corrects_the_clients_gadget_count_once() {
+        let mut practice = Gameplay::default();
+        let mut table = ids();
+        practice.on_player_ready(season3(), &table, 0).unwrap();
+        practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap().into(), &mut table).unwrap().unwrap();
+        let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
+        step(&mut practice, season3(), &frame.body, &mut table, 100).unwrap();
+        let mut next = practice.player.abilities.grenades[0].request.clone();
+        next.echo.sequence += 1;
+        next.object_ids = [Id { low: 0x9999, high: 1 }, Id::NULL];
+        let player = &mut practice.player;
+        player.abilities.set_refill(None); // A match: no second grenade until the server grants one.
+        let correction = player.inventory.gadget_snapshot(season3(), LOCAL_PLAYER, &table);
+        let throws = [next];
+        assert_eq!(player.abilities.on_throws(season3(), &mut player.inventory, &throws, &mut table, 4000, 4000, [0.; 3]), correction);
+        assert!(!correction.is_empty() && player.abilities.take_refused_throw().is_some());
+        assert!(player.abilities.on_throws(season3(), &mut player.inventory, &throws, &mut table, 4001, 4001, [0.; 3]).is_empty());
     }
 
     #[test]

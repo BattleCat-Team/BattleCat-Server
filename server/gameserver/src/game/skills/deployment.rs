@@ -42,6 +42,13 @@ struct DroneFlight {
     reported_hit: Option<[f32; 3]>,
 }
 
+/// The shortest time an Incinerator Drone exists on its owner's client before it detonates.
+const MIN_DRONE_MS: u64 = 500;
+/// How far short of a surface the drone stops.
+const DRONE_STANDOFF: f32 = 0.25;
+/// How far below the drone the floor for its fire is looked for.
+const FLOOR_PROBE: f32 = 8.;
+
 /// A flying turret at the end of its flight: it moves between the corners of a triangle around `anchor` for the
 /// rest of its life.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -749,14 +756,25 @@ impl Deployment {
         // A report ends the flight only near the drone's path, so it cannot move the blast elsewhere.
         let reported = flight.reported_hit.take().filter(|&hit| segment_distance(hit, to, to) <= REPORTED_HIT_REACH
             && segment_distance(hit, from, flight.goal) <= REPORTED_HIT_OFFSET);
-        let collision = collision.and_then(|map| map.impact(from, to, crate::game::collision::Query::Shot)).or(reported);
-        if let Some(impact) = collision { to = impact; }
-        let finished = fraction >= 1. || collision.is_some();
+        let hit = collision.and_then(|map| map.impact(from, to, crate::game::collision::Query::Shot)).or(reported);
+        if let Some(impact) = hit {
+            // Stop just short of the surface, so the blast and the floor below it are not inside the wall.
+            let back = super::ballistic::distance(from, impact);
+            let share = if back > 0. { (back - DRONE_STANDOFF).max(0.) / back } else { 0. };
+            to = std::array::from_fn(|axis| from[axis] + (impact[axis] - from[axis]) * share);
+            flight.goal = to;
+        }
+        // A client that has only just created the drone shows neither its blast nor its fire when it is removed
+        // at once, as after a throw into a wall: it waits at the end of its flight until then.
+        let finished = (fraction >= 1. || hit.is_some()) && now >= self.linked_at + MIN_DRONE_MS;
         self.pos = to;
         let patch = (now >= flight.next_patch).then(|| {
             flight.next_patch = now + config.patch_interval_ms;
             flight.patches += 1;
-            [to[0], to[1] - self.npc.spawn_height, to[2]]
+            // The fire lies on the floor under the drone, which may be stairs, a slope or a drop.
+            let below = [to[0], to[1] - FLOOR_PROBE, to[2]];
+            collision.and_then(|map| map.impact(to, below, crate::game::collision::Query::Shot))
+                .unwrap_or([to[0], to[1] - self.npc.spawn_height, to[2]])
         });
         if finished { self.expires_at = now; }
         flight.plan += 1;
@@ -1032,8 +1050,22 @@ mod tests {
         }
         let near = ahead(3., 0.5);
         drone.drone.as_mut().unwrap().reported_hit = Some(near);
-        assert!(drone.fly(1200, None).unwrap().2);
-        assert_eq!(drone.position(), near);
+        assert!(drone.fly(1500, None).unwrap().2);
+        assert!((super::super::ballistic::distance(drone.position(), near) - DRONE_STANDOFF).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_drone_stopped_right_after_linking_waits_for_its_client_before_it_detonates() {
+        let mut drone = incinerator();
+        let origin = drone.position();
+        let yaw = drone.yaw();
+        let wall = [origin[0] + yaw.sin(), origin[1], origin[2] + yaw.cos()];
+        drone.drone.as_mut().unwrap().reported_hit = Some(wall);
+        assert!(!drone.fly(1100, None).unwrap().2);
+        assert!((super::super::ballistic::distance(origin, drone.position()) - 0.75).abs() < 0.001, "short of the wall");
+        assert!(!drone.fly(1400, None).unwrap().2);
+        assert!(drone.fly(1500, None).unwrap().2);
+        assert!((super::super::ballistic::distance(origin, drone.position()) - 0.75).abs() < 0.001);
     }
 
     #[test]
@@ -1051,9 +1083,9 @@ mod tests {
         drone.take_over(2, Some(crate::game::team::Team::Bravo));
         assert_eq!(drone.expires_at, lifetime);
         assert_eq!(drone.taken_by().unwrap().0, 2);
-        assert!(drone.fly(1200, None).unwrap().2, "the hijacked route returns to its initial point");
+        assert!(drone.fly(1500, None).unwrap().2, "the hijacked route returns to its initial point");
         assert!(travelled(drone.position()) < 0.001);
-        assert_eq!(drone.refill_at(30_000), 31_200);
+        assert_eq!(drone.refill_at(30_000), 31_500);
         let mut drone = incinerator();
         assert!(drone.fly(2400, None).unwrap().2);
         assert!((travelled(drone.position()) - 20.).abs() < 0.001);

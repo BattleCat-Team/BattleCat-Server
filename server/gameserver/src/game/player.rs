@@ -213,6 +213,12 @@ impl Player {
         !build.tech_targeting_immunity.iter().any(|&talent| self.has_talent(talent))
     }
 
+    /// Whether turrets and hunting devices can pick this soldier: active camo hides them from those unless an intel
+    /// ability has revealed them. `now` is this player's own server clock.
+    pub fn ai_can_target(&self, build: &Build, now: u64) -> bool {
+        self.can_be_tech_targeted(build) && !(self.abilities.is_cloaked(now) && self.revealed_by.is_empty())
+    }
+
 
 
     pub fn at_full_health(&self, build: &Build) -> bool {
@@ -303,7 +309,6 @@ impl Player {
         if self.health == 0. {
             self.streak = 0;
             self.revved_kills = 0;
-            self.inventory.clear_sidearm();
         }
         if applied > 0. { self.damage_sequence += 1; }
         (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
@@ -491,9 +496,8 @@ impl Player {
             }
             None => Vec::new(),
         };
-        frames.extend(self.abilities.stop_ultimate(build, ids));
+        frames.extend(self.abilities.stop_ultimate(build, &mut self.inventory, ids));
         self.aiming = false;
-        self.inventory.clear_sidearm();
         self.abilities.clear_lock();
         frames.extend(self.abilities.end_ability_field(build, &mut self.inventory, ids, server_clock));
         if let Some((alert, _)) = self.hijack_alert.take() {
@@ -635,7 +639,7 @@ impl Player {
         let skills_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
         let character_changed = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character)));
         if skills_changed {
-            frames.extend(self.abilities.end_skill_uses(build, ids));
+            frames.extend(self.abilities.end_skill_uses(build, &mut self.inventory, ids));
             frames.extend(self.inventory.grant_skills(build, LOCAL_PLAYER, ability, data.ultimate, ids));
         }
         // A choice confirmed during play is not announced a second time.
@@ -698,9 +702,8 @@ impl Player {
     fn grant(&mut self, build: &Build, loadout: &content::Loadout, preset: bool, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
         let granted = self.inventory.grant_with_flags(build, LOCAL_PLAYER, loadout, super::inventory::ItemFlags { preset, borrowed: false }, ids)?;
         self.loadout_contents = Some(loadout.clone());
-        let mut frames = self.abilities.stop_ultimate(build, ids);
+        let mut frames = self.abilities.stop_ultimate(build, &mut self.inventory, ids);
         frames.extend(self.abilities.discard_placed(build, ids));
-        self.inventory.clear_sidearm();
         frames.extend(granted);
         self.abilities.end_gadget_refill();
         Ok(frames)

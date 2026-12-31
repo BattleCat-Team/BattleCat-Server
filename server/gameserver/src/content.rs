@@ -708,6 +708,10 @@ pub struct Turret {
     pub spread_degrees: f32,
     pub max_rotation_degrees: f32,
     pub rotation_acceleration_degrees: f32,
+    /// The aim profile's braking. When set, the aim has a real rotational velocity in yaw and pitch, so it lags
+    /// behind whatever changes direction; 0 keeps a yaw-only gun that stays at speed until it changes target.
+    #[serde(default)]
+    pub rotation_deceleration_degrees: f32,
     pub firing_angle_degrees: f32,
     /// Optional NPC weapon item (`myPrimaryWeapons`) bound on link for firing visuals and tracers.
     #[serde(default)]

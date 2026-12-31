@@ -1113,7 +1113,14 @@ impl Member {
                     let frames = player.abilities.pick_up_mine(self.build, &mut player.inventory, &interaction, position, &self.ids);
                     self.log.event(if frames.is_some() { "mine-picked-up" } else { "interaction-ignored" }, json!({"conn": self.conn,
                         "instance": interaction.instance.to_guid(), "node": interaction.node, "state": interaction.state}));
-                    frames.map(|frames| ("mine-picked-up", frames))
+                    match frames {
+                        Some(frames) => Some(("mine-picked-up", frames)),
+                        // The mine's graph adds the mine to the client's count before the server answers, also for
+                        // one the server no longer has: without the correction it can be picked up and thrown for ever.
+                        None if interaction.state == skills::Interaction::INTERACTED => Some(("gadget-corrected",
+                            player.inventory.gadget_snapshot(self.build, world::LOCAL_PLAYER, &self.ids))),
+                        None => None,
+                    }
                 }
                 Err(error) => self.rejected(event, error),
             }

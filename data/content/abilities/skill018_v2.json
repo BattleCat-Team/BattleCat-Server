@@ -114,9 +114,10 @@
       },
       "tickMs": 109,
       "acquireMs": 0,
-      "spreadDegrees": 0,
+      "spreadDegrees": 1.8,
       "maxRotationDegrees": 1440,
       "rotationAccelerationDegrees": 1080,
+      "rotationDecelerationDegrees": 1440,
       "firingAngleDegrees": 22.5,
       "weaponItem": "3AB3094D62A00C860002BF485410CAFE"
     }

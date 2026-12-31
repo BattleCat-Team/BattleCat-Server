@@ -8,6 +8,9 @@ pub struct Tracking {
     seen_at: Option<u64>,
     yaw: f32,
     speed: f32,
+    pitch: f32,
+    /// Signed yaw and pitch velocity of a braking aim, in radians per second.
+    velocity: [f32; 2],
     /// xorshift state for the spread; the native generator is not reconstructed.
     rng: u64,
 }
@@ -20,7 +23,7 @@ fn wrapped(angle: f32) -> f32 {
 
 impl Tracking {
     pub fn new(yaw: f32) -> Self {
-        Self { target: None, acquired_at: 0, stepped: None, seen_at: None, yaw, speed: 0., rng: 0x9E37_79B9_7F4A_7C15 ^ u64::from(yaw.to_bits()) }
+        Self { target: None, acquired_at: 0, stepped: None, seen_at: None, yaw, speed: 0., pitch: 0., velocity: [0.; 2], rng: 0x9E37_79B9_7F4A_7C15 ^ u64::from(yaw.to_bits()) }
     }
 
     /// Where it aims while it has a target, and for `grace_ms` after losing it.
@@ -34,29 +37,49 @@ impl Tracking {
         -> (Option<[f32; 3]>, Option<[f32; 3]>) {
         let dt = self.stepped.map_or(0., |previous| now.saturating_sub(previous) as f32 / 1000.).min(0.1);
         self.stepped = Some(now);
-        let Some((conn, point)) = target else { self.target = None; self.speed = 0.; return (None, None); };
+        let Some((conn, point)) = target else { self.target = None; self.speed = 0.; self.velocity = [0.; 2]; return (None, None); };
         self.seen_at = Some(now);
         if self.target != Some(conn) {
             self.target = Some(conn);
             self.acquired_at = now + config.acquire_ms;
             self.speed = 0.;
+            self.velocity = [0.; 2];
         }
         let d: [f32; 3] = std::array::from_fn(|i| point[i] - origin[i]);
         let desired = d[0].atan2(d[2]);
-        self.speed = (self.speed + config.rotation_acceleration_degrees.to_radians() * dt).min(config.max_rotation_degrees.to_radians());
-        self.yaw = wrapped(self.yaw + wrapped(desired - self.yaw).clamp(-self.speed * dt, self.speed * dt));
         let distance = d[0].hypot(d[2]);
-        let aim = [origin[0] + distance * self.yaw.sin(), point[1], origin[2] + distance * self.yaw.cos()];
+        let elevation = d[1].atan2(distance);
+        if config.rotation_deceleration_degrees > 0. {
+            let [yaw_velocity, pitch_velocity] = &mut self.velocity;
+            self.yaw = wrapped(self.yaw + turn(config, yaw_velocity, wrapped(desired - self.yaw), dt));
+            self.pitch += turn(config, pitch_velocity, elevation - self.pitch, dt);
+        } else {
+            self.speed = (self.speed + config.rotation_acceleration_degrees.to_radians() * dt).min(config.max_rotation_degrees.to_radians());
+            self.yaw = wrapped(self.yaw + wrapped(desired - self.yaw).clamp(-self.speed * dt, self.speed * dt));
+            self.pitch = elevation;
+        }
+        let height = origin[1] + distance * self.pitch.tan();
+        let aim = [origin[0] + distance * self.yaw.sin(), height, origin[2] + distance * self.yaw.cos()];
         if now < self.acquired_at || wrapped(desired - self.yaw).abs() > config.firing_angle_degrees.to_radians() {
             return (Some(aim), None);
         }
-        // Uniform over the spread cone's disc: Skill013Aim has accuracy 100, so the weapon's spread is the only error.
+        // Uniform over the spread cone's disc: the aim profiles have accuracy 100, so the spread is the only scatter.
         let radius = distance * config.spread_degrees.to_radians().tan() * self.uniform().sqrt();
         let phase = self.uniform() * std::f32::consts::TAU;
         let (horizontal, vertical) = (radius * phase.cos(), radius * phase.sin());
         let end = [aim[0] + horizontal * self.yaw.cos(), aim[1] + vertical, aim[2] - horizontal * self.yaw.sin()];
         (Some(aim), Some(end))
     }
+}
+
+/// How far a braking aim turns in `dt`: it speeds up toward the target and brakes in time to stop on it.
+fn turn(config: Turret, velocity: &mut f32, error: f32, dt: f32) -> f32 {
+    if dt <= 0. { return 0.; }
+    let (up, down) = (config.rotation_acceleration_degrees.to_radians(), config.rotation_deceleration_degrees.to_radians());
+    let wanted = (2. * down * error.abs()).sqrt().min(config.max_rotation_degrees.to_radians()).min(error.abs() / dt).copysign(error);
+    let rate = if wanted * *velocity >= 0. && wanted.abs() > velocity.abs() { up } else { down };
+    *velocity += (wanted - *velocity).clamp(-rate * dt, rate * dt);
+    *velocity * dt
 }
 
 /// The soldier's hit box is a 0.8 x 1.8 m prism; limbs and gear fill it only partly. The turret's rounds meet a body
@@ -131,6 +154,35 @@ mod tests {
         // npc_weapon_player_skill018: 4/3/2 within 7/20/30 m at 550 RPM, overriding the drone weapon's 10-14 at 950.
         assert_eq!([5., 7., 15., 30., 31.].map(|d| c.damage_at(d)), [4., 4., 3., 2., 0.]);
         assert_eq!(c.tick_ms, 109);
+    }
+
+    /// The original server's Stolas landed about three of every four rounds on a slowly moving soldier at
+    /// middle range (hit markers in a recording), where a perfect aim would land all of them.
+    #[test]
+    fn stolas_misses_a_quarter_of_its_rounds_on_a_strafing_soldier_at_middle_range() {
+        let id = crate::wire::Id::from_guid("3AB3094D62EC7C86000492DBA7C3C2B2").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(id).unwrap().mechanic else { panic!("Stolas") };
+        let config = npc.turret.unwrap();
+        let rate = |distance: f32| {
+            let mut tracking = Tracking::new(0.);
+            let (mut fired, mut hits, mut next) = (0, 0, 0);
+            for now in (0..60_000_u64).step_by(33) {
+                // Two metres to each side, turning every second.
+                let strafe = 4. * ((now % 2_000) as f32 / 1_000. - 1.).abs() - 2.;
+                let feet = [strafe, 0., distance];
+                let end = tracking.step(config, Some((1, [feet[0], 1., feet[2]])), [0., 2., 0.], now).1;
+                if let Some(end) = end.filter(|_| now >= next) {
+                    next = now + config.tick_ms;
+                    fired += 1;
+                    hits += usize::from(super::super::ballistic::soldier([0., 2., 0.], end, feet, BODY_MARGIN).is_some());
+                }
+            }
+            hits as f32 / fired as f32
+        };
+        let (near, mid, far) = (rate(6.), rate(14.), rate(25.));
+        assert!(near > 0.9, "{near}");
+        assert!((0.65..0.85).contains(&mid), "{mid}");
+        assert!(far < 0.45, "{far}");
     }
 
     #[test]

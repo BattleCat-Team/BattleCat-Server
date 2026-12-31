@@ -25,6 +25,9 @@ use super::collision::{Collision, Query};
 use super::plausibility::{self, HitChecks, REWIND_LIMIT_MS, SHOOTER_WINDOW_MS};
 use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote_player, respawn, score_feedback, team};
 
+/// How often a waiting late joiner's placement is chosen anew.
+const PLACEMENT_RENEWAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[path = "instance_power_ups.rs"]
 mod instance_power_ups;
 #[path = "instance_bomb.rs"]
@@ -89,6 +92,10 @@ const EYE_HEIGHT: f32 = 1.55;
 const SIGHT_POINTS: [f32; 3] = [1.55, 1.1, 0.6];
 /// Heights above a device's base that a hijacker must see one of (the ADS and turret hit boxes centre near 0.25 m).
 const DEVICE_SIGHT_POINTS: [f32; 3] = [0.25, 0.6, 1.1];
+/// How far from a device the point its hijacker's client saw may lie (a Mag Barrier is about 2 m wide).
+const DEVICE_REACH: f32 = 3.;
+/// How near a hijacker's aim must pass a device the client named no candidate for (its own query is 0.45 m).
+const HIJACK_AIM_RADIUS: f32 = 1.2;
 /// How far before a device its sight segment ends, as hits end before hitboxes that reach past a wall.
 const DEVICE_SIGHT_MARGIN: f32 = 0.5;
 /// `skill_player_rapidribbon_metadata_state` (`5C421F5C60F049CF00065F247566AF75`): sets `BattleCat/Is_Hacked_by_RapidRibbon`
@@ -452,19 +459,35 @@ fn track_challenge_state(member: &mut super::Member, tick_ms: u64) {
     }
 }
 
+/// How far the view from `hijacker`'s eyes (feet position, yaw and pitch) passes the nearest sight point of a device
+/// ahead of them.
+fn off_aim(hijacker: [f32; 3], (yaw, pitch): (f32, i16), device: [f32; 3]) -> Option<f32> {
+    let pitch = f32::from(pitch) * (std::f32::consts::PI / 32767.);
+    let forward = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+    let eye = above(hijacker, EYE_HEIGHT);
+    DEVICE_SIGHT_POINTS.iter().filter_map(|&height| {
+        let target = above(device, height);
+        let ahead: f32 = (0..3).map(|axis| (target[axis] - eye[axis]) * forward[axis]).sum();
+        (ahead > 0.).then(|| distance(target, std::array::from_fn(|axis| eye[axis] + forward[axis] * ahead)))
+    }).min_by(f32::total_cmp)
+}
+
 /// Why a hijacker standing at `hijacker` cannot have aimed at a device standing at `device` (feet positions).
-fn hijack_reach(collision: Option<&Collision>, hijacker: [f32; 3], device: [f32; 3], range: f32) -> Result<(), &'static str> {
+/// `seen_at` is where the client's line of sight to it ended.
+fn hijack_reach(collision: Option<&Collision>, hijacker: [f32; 3], device: [f32; 3], seen_at: Option<[f32; 3]>,
+    range: f32) -> Result<(), &'static str> {
     if distance(hijacker, device) > range + AIM_ALLOWANCE { return Err("out-of-range"); }
     let eye = above(hijacker, EYE_HEIGHT);
     // A device is small and rests against coarse map shapes (Arena's bleacher steps), so a soldier's sight points
     // above it can be hidden while the device is in view: test low points and stop short of the device.
-    let seen = |collision: &Collision, height: f32| {
-        let target = above(device, height);
+    let seen = |collision: &Collision, target: [f32; 3]| {
         let gap = distance(eye, target);
         let end = std::array::from_fn(|axis| target[axis] + (eye[axis] - target[axis]) * (DEVICE_SIGHT_MARGIN / gap).min(1.));
         !collision.blocked_beyond_panes(eye, end, Query::Sight)
     };
-    if collision.is_some_and(|collision| !DEVICE_SIGHT_POINTS.iter().any(|&height| seen(collision, height))) {
+    let seen_at = seen_at.filter(|&point| distance(point, device) <= DEVICE_REACH);
+    let mut points = DEVICE_SIGHT_POINTS.iter().map(|&height| above(device, height)).chain(seen_at);
+    if collision.is_some_and(|collision| !points.any(|point| seen(collision, point))) {
         return Err("out-of-sight");
     }
     Ok(())
@@ -1189,6 +1212,7 @@ impl Instance {
     /// disruption or still on cooldown takes nothing.
     fn hijack(&mut self, index: usize, targets: &super::skills::Targets, hijack: &crate::content::Hijack) {
         let opened = self.opened_checkpoints();
+        #[derive(Clone, Copy)]
         enum HijackTarget {
             Deployment { kill: bool },
             ShockWire(Id),
@@ -1199,40 +1223,52 @@ impl Instance {
         let collision = collision.as_ref();
         let player = &hijacker.gameplay.as_ref().expect("a hijacker plays").player;
         let able = team.is_some() && player.alive() && !player.abilities.locked(now) && player.abilities.hijack_ready(now);
-        let taken: Vec<(usize, HijackTarget, (Id, [f32; 3]))> = if !able { Vec::new() } else {
-            targets.entities.iter().filter_map(|&(entity, position)| {
-                let (owner, kind, device) = self.members.iter().enumerate().find_map(|(owner, seat)| {
-                    let abilities = &seat.member.gameplay.as_ref()?.player.abilities;
-                    if let Some(deployment) = abilities.deployment {
-                        let viewed = if owner == index { Some(deployment.entity) } else {
-                            hijacker.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance))
-                        };
-                        let hostile = deployment.linked() && deployment.alive() && !deployment.expired(seat.member.server_clock())
-                            && deployment.team(seat.member.team).is_some_and(|device| Some(device) != team);
-                        if viewed == Some(entity) && hostile {
-                            return Some((owner, HijackTarget::Deployment { kill: deployment.kill_on_hijack() }, deployment.position()));
-                        }
+        // The hostile devices standing now, under the IDs the hijacker's own world gives them.
+        let mut standing: Vec<(usize, HijackTarget, Id, [f32; 3])> = Vec::new();
+        for (owner, seat) in self.members.iter().enumerate().filter(|_| able) {
+            let Some(abilities) = seat.member.gameplay.as_ref().map(|gameplay| &gameplay.player.abilities) else { continue };
+            let remote = hijacker.remotes.get(&seat.member.conn()).and_then(Option::as_ref);
+            if let Some(deployment) = abilities.deployment.filter(|deployment| deployment.linked() && deployment.alive()
+                && !deployment.expired(seat.member.server_clock())
+                && deployment.team(seat.member.team).is_some_and(|device| Some(device) != team))
+                && let Some(entity) = if owner == index { Some(deployment.entity) }
+                    else { remote.and_then(|remote| remote.deployment_entity(deployment.instance)) }
+            {
+                standing.push((owner, HijackTarget::Deployment { kill: deployment.kill_on_hijack() }, entity, deployment.position()));
+            }
+            if seat.member.team.is_some_and(|wire_team| Some(wire_team) != team) {
+                for wire in abilities.active_shock_wires() {
+                    let viewed = if owner == index { Some(wire.object) }
+                        else { remote.and_then(|remote| remote.shock_wire_entity(wire.object)) };
+                    if let Some(entity) = viewed {
+                        standing.push((owner, HijackTarget::ShockWire(wire.object), entity, wire.position));
                     }
-                    if seat.member.team.is_some_and(|wire_team| Some(wire_team) != team) {
-                        for wire in abilities.active_shock_wires() {
-                            let viewed = if owner == index { Some(wire.object) } else {
-                                hijacker.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.shock_wire_entity(wire.object))
-                            };
-                            if viewed == Some(entity) {
-                                return Some((owner, HijackTarget::ShockWire(wire.object), wire.position));
-                            }
-                        }
-                    }
-                    None
-                })?;
-                if let Err(reason) = hijack_reach(collision, player.position.position, device, hijack.range) {
-                    self.log.event("hijack-refused", json!({"instance": self.id, "conn": conn, "owner": self.members[owner].member.conn(), "reason": reason,
-                        "hijacker": player.position.position, "device": device, "reported": position}));
-                    return None;
                 }
-                Some((owner, kind, (entity, position)))
-            }).collect()
-        };
+            }
+        }
+        let mut taken: Vec<(usize, HijackTarget, (Id, [f32; 3]))> = Vec::new();
+        for &(entity, position) in &targets.entities {
+            let Some(&(owner, kind, _, device)) = standing.iter().find(|candidate| candidate.2 == entity) else { continue };
+            match hijack_reach(collision, player.position.position, device, Some(position), hijack.range) {
+                Ok(()) => taken.push((owner, kind, (entity, position))),
+                Err(reason) => self.log.event("hijack-refused", json!({"instance": self.id, "conn": conn, "owner": self.members[owner].member.conn(), "reason": reason,
+                    "hijacker": player.position.position, "device": device, "reported": position})),
+            }
+        }
+        // The client names only what its crosshair held at one instant, so a soldier crossing it or a ray that
+        // just misses the device names nothing: the device under the aim counts then.
+        let mut aimed = false;
+        if taken.is_empty() {
+            let aim = (player.position.angle, player.pitch);
+            let nearest = standing.iter().filter(|candidate| hijack_reach(collision, player.position.position, candidate.3, None, hijack.range).is_ok())
+                .filter_map(|candidate| off_aim(player.position.position, aim, candidate.3).map(|off| (off, candidate)))
+                .filter(|&(off, _)| off <= HIJACK_AIM_RADIUS)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, &(owner, kind, entity, device))) = nearest {
+                taken.push((owner, kind, (entity, above(device, DEVICE_SIGHT_POINTS[1]))));
+                aimed = true;
+            }
+        }
         let mut sync_teams = false;
         let mut wires_swapped = false;
         for (owner, kind, _) in &taken {
@@ -1302,7 +1338,8 @@ impl Instance {
         let Some(event) = member.build.events.validate_targets else { return };
         let mut frames = super::events::announce(member.build, &mut member.ids, &[targets.instance]);
         frames.extend(targets.reply(event, &valid, &member.ids));
-        self.log.event("hijack-targets", json!({"instance": self.id, "conn": conn, "candidates": targets.entities.len(), "valid": valid.len()}));
+        self.log.event("hijack-targets", json!({"instance": self.id, "conn": conn, "candidates": targets.entities.len(), "valid": valid.len(),
+            "aimed": aimed, "able": able}));
         self.members[index].send(("hijack-targets", frames), &self.log);
     }
 
@@ -2539,10 +2576,11 @@ impl Instance {
     /// The Escort checkpoint doors that stand open, which sight and hit checks pass, and the spawn areas in use, whose
     /// barriers sight passes.
     fn opened_checkpoints(&self) -> super::collision::Openings {
-        let checkpoints = self.escort.as_ref().map_or(0, |escort| escort.opened(crate::game::time::now()));
-        let spawns = self.escort.as_ref().map(|_| checkpoints + 1)
+        let escort = self.escort.as_ref().map(|escort| escort.opened(crate::game::time::now()));
+        let spawns = escort.map(|checkpoints| checkpoints + 1)
             .or_else(|| self.zone_control.as_ref().map(|zones| zones.phase() + 1)).unwrap_or(0);
-        super::collision::Openings { checkpoints, spawns }
+        // Checkpoint doors are Escort's: the other modes on its maps have none.
+        super::collision::Openings { checkpoints: escort.unwrap_or(usize::MAX), spawns }
     }
 
     /// Living match soldiers: connection, team and feet.
@@ -3402,11 +3440,43 @@ impl Instance {
 
     /// Chooses where a dead player returns, among the sectors its team may use now.
     fn choose_respawn(&mut self, index: usize) {
+        let Some((spawn, entry)) = self.pick_respawn(index) else { return; };
+        self.use_respawn(spawn.position, entry);
+        self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(spawn);
+    }
+
+    fn use_respawn(&mut self, position: [f32; 3], entry: serde_json::Value) {
+        self.log.event("respawn-chosen", entry);
+        self.respawned_at.retain(|(used, _)| *used != position);
+        self.respawned_at.push((position, crate::game::time::now()));
+    }
+
+    /// A player joining a running match appears where a respawn would, not at their team's start, which the
+    /// enemy may hold by then. The choice is renewed until their character is ready.
+    fn place_late_joiners(&mut self) {
+        for index in 0..self.members.len() {
+            let Some(gameplay) = self.members[index].member.gameplay.as_ref() else { continue; };
+            if gameplay.awaits_placement() {
+                if gameplay.placement.as_ref().is_some_and(|(at, _)| crate::game::time::since(*at) < PLACEMENT_RENEWAL) { continue; }
+                let Some((spawn, entry)) = self.pick_respawn(index) else { continue; };
+                let gameplay = self.members[index].member.gameplay.as_mut().expect("a match member plays");
+                gameplay.respawn_at = Some(spawn);
+                gameplay.placement = Some((crate::game::time::now(), entry));
+            } else if gameplay.placement.is_some() {
+                let gameplay = self.members[index].member.gameplay.as_mut().expect("a match member plays");
+                let (_, entry) = gameplay.placement.take().expect("just checked");
+                let position = gameplay.player.position.position;
+                self.use_respawn(position, entry);
+            }
+        }
+    }
+
+    fn pick_respawn(&self, index: usize) -> Option<(crate::content::Spawn, serde_json::Value)> {
         let opened = self.opened_checkpoints();
         let member = &self.members[index].member;
-        let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { return; };
+        let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { return None; };
         // One-life rounds only have initial sectors. The admin spawn uses the current round's spawn.
-        if plan.rules.one_life() { return; }
+        if plan.rules.one_life() { return None; }
         let (conn, now) = (member.conn(), member.server_clock());
         let settings = &plan.loading.respawn_settings[plan.mode.base()];
         let preset = &member.build.matchmaking.respawn_presets[&settings.preset];
@@ -3435,19 +3505,17 @@ impl Instance {
             sees: &sees,
             since_used: &|at| self.respawned_at.iter().find(|(used, _)| *used == at).map(|(_, used)| crate::game::time::since(*used).as_secs_f32()),
         };
-        let respawn::Choice { spawn, weight, safe } = respawn::choose(preset, &sectors, &scene, random_index);
+        let respawn::Choice { spawn, weight, safe, clearance } = respawn::choose(preset, &sectors, &scene, random_index);
         let nearest = scene.enemies.iter().map(|&(at, _)| distance(at, spawn.position)).min_by(f32::total_cmp);
-        self.log.event("respawn-chosen", json!({"instance": self.id, "conn": conn, "position": spawn.position, "weight": weight, "safe": safe,
-            "nearestEnemy": nearest, "inSight": scene.enemies.iter().any(|&(at, _)| distance(at, spawn.position) <= 90. && sees(at, spawn.position))}));
-        self.respawned_at.retain(|(used, _)| *used != spawn.position);
-        self.respawned_at.push((spawn.position, crate::game::time::now()));
-        self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(spawn);
+        Some((spawn, json!({"instance": self.id, "conn": conn, "position": spawn.position, "weight": weight, "safe": safe, "clearance": clearance,
+            "nearestEnemy": nearest, "inSight": scene.enemies.iter().any(|&(at, _)| distance(at, spawn.position) <= 90. && sees(at, spawn.position))})))
     }
 
     /// Dead match players respawn once the mode's respawn delay has passed if they asked during it,
     /// otherwise on their own after the forced respawn delay.
     fn force_respawns(&mut self) {
         if self.match_flow.as_ref().is_some_and(|flow| !flow.in_game()) { return; }
+        self.place_late_joiners();
         for index in 0..self.members.len() {
             let member = &mut self.members[index].member;
             let Some(plan) = member.match_plan() else { continue; };
@@ -3802,6 +3870,7 @@ impl Instance {
                 let damage = blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
                 (damage > 0.).then_some((index, impact, damage))
             }).collect();
+            self.log.event("drone-detonated", json!({"instance": self.id, "owner": conn, "position": origin, "victims": victims.len()}));
             for (victim, impact, amount) in victims {
                 self.damage_player(source, victim, deployment.weapon(), PlayerHit { origin, impact,
                     part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
@@ -4484,9 +4553,9 @@ impl Instance {
             let collision = collision.as_ref();
                 let eye = above(deployment.position(), 0.3);
                 self.members.iter().filter(|seat| team.is_some() && seat.member.team.is_some() && seat.member.team != team)
-                    .filter_map(|seat| seat.member.gameplay.as_ref().map(|gameplay| (seat.member.conn(), &gameplay.player)))
-                    .filter(|(_, player)| player.alive() && player.can_be_tech_targeted(member.build))
-                    .map(|(conn, player)| (conn, player.position.position))
+                    .filter(|seat| seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive()
+                        && gameplay.player.ai_can_target(member.build, seat.member.server_clock())))
+                    .filter_map(|seat| seat.member.gameplay.as_ref().map(|gameplay| (seat.member.conn(), gameplay.player.position.position)))
                     .filter(|&(_, at)| distance(eye, at) <= hunter.chase_range
                         && collision.is_none_or(|map| in_sight(map, eye, above(at, BODY_HEIGHT))))
                     .min_by(|a, b| distance(eye, a.1).total_cmp(&distance(eye, b.1)))
@@ -6971,16 +7040,32 @@ mod tests {
     }
 
     #[test]
+    fn a_hijack_sees_the_point_the_client_saw_and_finds_the_device_under_the_aim() {
+        let solid = crate::game::collision::Blocks { sight: true, shots: true };
+        // A wall across z = -1..1 halfway to the device.
+        let wall = Collision::new([([[5., 0., -1.], [5., 9., -1.], [5., 9., 1.]], solid),
+            ([[5., 0., -1.], [5., 9., 1.], [5., 0., 1.]], solid)]);
+        let device = [10., 0., 0.];
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], device, None, 100.), Err("out-of-sight"));
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], device, Some([10., 1.2, 2.5]), 100.), Ok(()), "the wide end shows");
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], device, Some([10., 1.2, 9.]), 100.), Err("out-of-sight"), "not its point");
+        let ahead = std::f32::consts::FRAC_PI_2;
+        assert!(off_aim([0.; 3], (ahead, -1000), device).unwrap() < HIJACK_AIM_RADIUS);
+        assert!(off_aim([0.; 3], (ahead + 0.3, -1000), device).unwrap() > HIJACK_AIM_RADIUS);
+        assert_eq!(off_aim([0.; 3], (-ahead, 0), device), None);
+    }
+
+    #[test]
     fn a_hijack_aim_needs_range_and_sight_of_the_device() {
         let range = hijack_data().range;
-        assert_eq!(hijack_reach(None, [0.; 3], [range + AIM_ALLOWANCE, 0., 0.], range), Ok(()));
-        assert_eq!(hijack_reach(None, [0.; 3], [range + AIM_ALLOWANCE + 0.5, 0., 0.], range), Err("out-of-range"));
+        assert_eq!(hijack_reach(None, [0.; 3], [range + AIM_ALLOWANCE, 0., 0.], None, range), Ok(()));
+        assert_eq!(hijack_reach(None, [0.; 3], [range + AIM_ALLOWANCE + 0.5, 0., 0.], None, range), Err("out-of-range"));
         let wall = wall(3.);
-        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [10., 0., 0.], range), Err("out-of-sight"));
-        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [4., 0., 0.], range), Ok(()));
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [10., 0., 0.], None, range), Err("out-of-sight"));
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [4., 0., 0.], None, range), Ok(()));
         // A device resting just behind a coarse map shape (Arena's bleacher steps) stays in sight; one farther behind does not.
-        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [5.3, 0., 0.], range), Ok(()));
-        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [6., 0., 0.], range), Err("out-of-sight"));
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [5.3, 0., 0.], None, range), Ok(()));
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [6., 0., 0.], None, range), Err("out-of-sight"));
     }
 
     #[tokio::test]
@@ -9363,5 +9448,17 @@ mod tests {
         assert!(rx.await.unwrap().is_ok(), "late joiner admitted");
         assert_eq!(instance.members.iter().filter(|s| s.member.brain.is_some()).count(), 0, "Bravo bot replaced by human");
         assert_eq!(instance.members.iter().filter(|s| s.member.brain.is_none()).count(), 2, "two humans playing");
+
+        // The host has overrun the joiner's starting spawn: the joiner is placed away from it.
+        let member = &mut instance.members[0].member;
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.complete_initial_spawn();
+        gameplay.player.phase = super::super::player::Phase::Playing;
+        gameplay.player.health = 100.;
+        gameplay.player.position = plan_bravo.spawn;
+        instance.place_late_joiners();
+        let late = instance.members.iter().find(|s| s.member.conn() == 2).unwrap().member.gameplay.as_ref().unwrap();
+        let spawn = late.respawn_at.expect("a placement is chosen");
+        assert!(super::distance(spawn.position, plan_bravo.spawn.position) >= 40., "{spawn:?}");
     }
 }

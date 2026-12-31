@@ -83,7 +83,7 @@ Loadout and faction changes apply at once during selection and at the next respa
 
 The instance owns one match clock. It waits for the allocated roster to finish loading, then runs loadout selection, map intro, player presentation, faction selection, RoundStart, PlayerPreparation and InGame. Each mode's `rules` entry supplies the duration table and score limit (TDM: 10 s selection, 10 s intro, 30 s faction selection, 5 s countdown, 10 min play, 100 points).
 
-Damage, regeneration, deaths, respawns (after the mode's delay, in one of the authored respawn sectors that the game's own presets rate safe (`respawnPresets` and `respawnSettings` in `matchmaking.json`)), kill statistics and team scores are server-owned ([protocol](protocol.md#player-damage)).
+Damage, regeneration, deaths, respawns (after the mode's delay, in one of the authored respawn sectors that the game's own presets rate safe (`respawnPresets` and `respawnSettings` in `matchmaking.json`), keeping 40 m from every living enemy where the map has such a point, else 30 or 20 m (a server rule); a player joining a running match is placed the same way), kill statistics and team scores are server-owned ([protocol](protocol.md#player-damage)).
 
 The native roster lists every admitted player, including the recipient, before faction selection, with their name, profile UUID, presence and team.
 
@@ -123,7 +123,7 @@ Flankers and hunters within 40 m defend an objective the enemy captures. Without
 - A mantling bot faces the wall until it stands on top and, like a client, does not fire or plan a route while it mantles or drops.
 - Bots wait for jumps, slides and ledge traversal to finish before raising Blitz Shield. While it is raised, they route around mantles and cannot jump or slide.
 - Records keep exact 16 ms spacing whatever the server tick's timing, so observers do not extrapolate and correct.
-- Escort's unreached checkpoint doors are walls: no route crosses them, and goals behind them are not chosen. `closedDoorways` names doors that never open although the navigation mesh runs through them (Daytona, beside checkpoint 2).
+- Escort's unreached checkpoint doors are walls: no route crosses them, and goals behind them are not chosen. The doors are Escort's alone: Zone Control and the other modes on its maps have them open, to bullets too. `closedDoorways` names doors that never open although the navigation mesh runs through them (Daytona, beside checkpoint 2).
 - Only the navigation mesh and those zones say where a bot walks. The baked collision must not veto a step: it keeps every spawn door shut and its stairs stand above the mesh, so bots plan the same way into them for ever.
 - A climb normally leads no higher than the goal. When that finds no way, the search also goes up over a walkway and down again, as out of Zoo's first defender spawn.
 - In Escort and Zone Control, goals and targets lie within 45 m of an objective (`OBJECTIVE_LEASH`).

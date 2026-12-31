@@ -51,7 +51,7 @@ pub enum ChargeEvent { Kill, DamageAssist, KillAssist, SkillDestroyed, Objective
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ActiveGrenade {
     pub grenade: Grenade,
-    request: ThrowRequest,
+    pub(super) request: ThrowRequest,
     clock: u64,
     impact: Option<Id>,
     impact_reported: bool,
@@ -1205,6 +1205,9 @@ impl Abilities {
         frames.extend(grenade.mine_message(MineEvent::PickedUp, LOCAL_PLAYER, interaction.instance, ids, build));
         self.shown.push(Shown::Mine { grenade, instance: interaction.instance, event: MineEvent::PickedUp });
         frames.extend(self.remove_grenade(build, index, ids));
+        // `PickedUp` alone leaves the mine on its owner's screen, still offered for another pickup, until the
+        // graph's unanswered poll times out.
+        frames.extend(skills::stop(build, LOCAL_PLAYER, interaction.instance, ids));
         Some(frames)
     }
 
@@ -1296,7 +1299,7 @@ impl Abilities {
         frames
     }
 
-    pub fn stop_ultimate(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+    pub fn stop_ultimate(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable) -> Vec<u8> {
         self.firing = None;
         self.fire_credit = None;
         let skill = self.equipped.take();
@@ -1309,6 +1312,7 @@ impl Abilities {
         }
         if let Some(mut shield) = self.flash_shield.take() {
             frames.extend(skills::flash_shield::local_teardown(&mut shield, ids, build));
+            frames.extend(inventory.holster_sidearm(build, LOCAL_PLAYER, ids));
             self.shown.push(Shown::FieldStopped { instance: shield.instance });
             self.ultimate_charge = 0;
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
@@ -1495,7 +1499,7 @@ impl Abilities {
 
     /// Re-syncs the ability's cooldown/ammo state after a respawn so a device destroyed while the owner was dead
     /// never leaves the ability permanently disabled on the client.
-    pub fn sync_ability_on_respawn(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+    pub fn sync_ability_on_respawn(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, now: u64) -> Vec<u8> {
         let Some((item, _)) = inventory.ability() else { return Vec::new() };
         if self.withheld { return Vec::new(); }
         let Some((refill_item, at)) = self.deployment_refill.filter(|&(refill_item, at)| refill_item == item && at != u64::MAX) else {
@@ -1508,6 +1512,8 @@ impl Abilities {
                 && let Some((_, mechanic)) = granted_item(build, inventory)
                 && let Some(script) = mechanic.equip_script()
             {
+                // A cooldown carried into another world names a script this client has not been told about.
+                frames.extend(events::announce(build, ids, &[script]));
                 frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script,
                     (at - now) as f32 / 1000., ids).unwrap_or_default());
             }
@@ -1601,10 +1607,10 @@ impl Abilities {
         frames
     }
 
-    pub fn end_skill_uses(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+    pub fn end_skill_uses(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable) -> Vec<u8> {
         self.projectiles.clear();
         self.flash_shield_flashes.clear();
-        let mut frames = self.stop_ultimate(build, ids);
+        let mut frames = self.stop_ultimate(build, inventory, ids);
         if let Some(field) = self.ability_field.take() {
             frames.extend(self.stop_ability_field(field, build, ids, self.last_clock.0, FieldEnd::Forced));
         }
@@ -1629,9 +1635,8 @@ impl Abilities {
             frames.extend(self.end_field(field, build, inventory, ids, now));
         }
         let cooldown = self.deployment_refill;
-        frames.extend(self.end_skill_uses(build, ids));
+        frames.extend(self.end_skill_uses(build, inventory, ids));
         self.deployment_refill = cooldown;
-        inventory.clear_sidearm();
         frames
     }
 
@@ -1641,7 +1646,7 @@ impl Abilities {
         if let Some(field) = self.field {
             frames.extend(self.end_field(field, build, inventory, ids, now));
         }
-        frames.extend(self.end_skill_uses(build, ids));
+        frames.extend(self.end_skill_uses(build, inventory, ids));
         while let Some(active) = self.grenades.pop() {
             if let Some(instance) = active.impact {
                 frames.extend(skills::stop(build, LOCAL_PLAYER, instance, ids));
@@ -2073,7 +2078,12 @@ impl Abilities {
                 self.grenades.push(ActiveGrenade { grenade, request: request.clone(), clock, impact: None, impact_reported: false, object: None, next_pulse: 0, next_fire: 0, next_poll: 0, cloud_until: None });
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if self.grenades.len() < MAX_ACTIVE_GRENADES
-                && let Some((weapon, grenade)) = inventory.consume_throw(request)
+                && let Some((weapon, grenade)) = {
+                    // With refills (Practice), the client resupplies itself sooner than the server does, and
+                    // a throw refused until then shows no grenade.
+                    if self.refill.is_some() { inventory.restock_empty_gadget(); }
+                    inventory.consume_throw(request)
+                }
             {
                 let limit = match grenade.effect {
                     content::GrenadeEffect::Mine(mine) => Some(mine.limit),
@@ -2090,6 +2100,10 @@ impl Abilities {
                 self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms)
                     .or_else(|| self.fabricator.then_some(server_clock + crate::game::talents::FABRICATOR_REFILL_MS));
             } else {
+                // The client has already taken the gadget out of its own count; once per throw, not per retransmission.
+                if self.refused_throw_logged != Some(request.echo.sequence) {
+                    frames.extend(inventory.gadget_snapshot(build, LOCAL_PLAYER, ids));
+                }
                 self.refuse_throw(request);
                 continue;
             }
@@ -2501,7 +2515,7 @@ mod tests {
         request.object_ids[0].low += 1; request.object_ids[1].low += 1;
         assert!(!abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 86_440_003,
             request.input_clock as u64, request.origin).is_empty());
-        assert!(!abilities.end_skill_uses(build, &ids).is_empty() || abilities.deployment.is_none());
+        assert!(!abilities.end_skill_uses(build, &mut inventory, &ids).is_empty() || abilities.deployment.is_none());
         assert!(abilities.deployment.is_none());
     }
 
@@ -2747,7 +2761,7 @@ mod tests {
         abilities.tick(build, &mut inventory, &mut ids, 10_500, 10_500);
         assert!(abilities.field.is_none());
         assert_eq!(abilities.ultimate_charge, 1000, "the field consumes charge on deployment, not on expiry");
-        abilities.end_skill_uses(build, &ids);
+        abilities.end_skill_uses(build, &mut inventory, &ids);
         assert_eq!(abilities.ultimate_charge, 1000, "changing the selected ability cannot refill an ultimate");
         for _ in 0..20 { abilities.add_charge(build, &inventory, ChargeEvent::SkillDestroyed, &ids); }
         request.instance.low += 1;
@@ -2892,7 +2906,7 @@ mod tests {
             request.instance.low += 1;
             let response = abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 11_001, [0.; 3]).unwrap();
             assert_eq!(opcodes(&response).contains(&build.events.skill_start), refill.is_some());
-            let stopped = abilities.end_skill_uses(build, &ids);
+            let stopped = abilities.end_skill_uses(build, &mut inventory, &ids);
             if refill.is_some() {
                 assert!(opcodes(&stopped).contains(&build.events.skill_stop));
                 assert!(abilities.take_shown().iter().any(|shown| matches!(shown, Shown::FieldStopped { .. })));

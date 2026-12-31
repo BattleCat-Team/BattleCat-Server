@@ -143,7 +143,7 @@ impl Instance {
             let target = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if team.is_none() || seat.member.team.is_none() || team == seat.member.team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
-                if !player.alive() || !player.can_be_tech_targeted(member.build) { return None; }
+                if !player.alive() || !player.ai_can_target(member.build, seat.member.server_clock()) { return None; }
                 // Match player-name visibility (`sees`: `SIGHT_POINTS` + `blocked_beyond_panes` + smoke)
                 // with crouched height scaling and a `Query::Shot` check so turrets don't shoot through solid glass/cover.
                 let map = collision?;

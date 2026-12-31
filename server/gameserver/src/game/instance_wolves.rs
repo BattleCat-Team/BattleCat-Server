@@ -13,11 +13,12 @@ impl Instance {
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let collision = collision.as_ref();
             let navigation = member.match_plan().and_then(|plan| super::super::navigation::for_map(member.build, plan.map));
-            // If the locked-on prey died or left, drop the lock so Legion can pursue another living enemy.
+            // A prey that died, left or vanished into active camo frees the lock for another enemy.
             if let Some(prey_conn) = device.prey() {
                 let prey_alive = self.members.iter().any(|seat| {
                     seat.member.conn() == prey_conn
-                        && seat.member.gameplay.as_ref().is_some_and(|g| g.player.alive())
+                        && seat.member.gameplay.as_ref().is_some_and(|g| g.player.alive()
+                            && g.player.ai_can_target(member.build, seat.member.server_clock()))
                 });
                 if !prey_alive {
                     let member = &mut self.members[owner].member;
@@ -35,7 +36,7 @@ impl Instance {
             let target = self.members.iter().filter_map(|seat| {
                 if side.is_none() || seat.member.team.is_none() || seat.member.team == side { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
-                if !player.alive() || !player.can_be_tech_targeted(member.build) { return None; }
+                if !player.alive() || !player.ai_can_target(member.build, seat.member.server_clock()) { return None; }
                 let point = above(player.position.position, config.flight_height);
                 let range = distance(device.position(), point);
                 let locked = device.prey() == Some(seat.member.conn());

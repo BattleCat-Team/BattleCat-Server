@@ -284,21 +284,9 @@ impl Inventory {
             .or_else(|| content::get().ammo(ultimate)).map(|ammo| Weapon::new(build, skills[1], ammo, Vec::new()));
         self.ability_weapon = build.projectile_weapons.get(&ability).filter(|p| p.cooldown_ms.is_some()).map(|projectile| Weapon::new(build, skills[0], Ammo { clip: projectile.rounds as i32, reserve: 0 }, Vec::new()));
         self.sidearm = None;
-        let new_sidearm = match content::get().ability(ultimate).and_then(|entry| entry.mechanic) {
-            Some(Mechanic::FlashShield(shield)) => Some((shield.sidearm.item, shield.sidearm.ammo())),
-            _ => None,
-        };
         let old_sidearm = self.granted_sidearm.take();
-        if let Some((item_type, ammo)) = new_sidearm {
-            let sidearm = Item::new(self.instance(), item_type, SIGNATURE_SLOT);
-            frames.extend(events::announce(build, ids, &[sidearm.item_type, sidearm.instance]));
-            frames.extend(add_item(add, self.sequence(), &sidearm, &[], u16::try_from(SIGNATURE_SLOT).expect("signature slot"), ids));
-            frames.extend(equip_item(equip, self.sequence(), &sidearm, &[], EQUIP_WEAPON, ids));
-            frames.extend(ammo_snapshot(build, agent, &[(sidearm.instance, ammo)], ids));
-            self.granted_sidearm = Some(sidearm);
-        }
         // The player may hold the sidearm or a replaced skill's weapon (the M79), whose removal would empty their hands.
-        if self.granted_sidearm.is_some() || self.skills.is_some() { frames.extend(self.draw_selected(build, agent, ids)); }
+        if old_sidearm.is_some() || self.skills.is_some() { frames.extend(self.draw_selected(build, agent, ids)); }
         if let Some(old) = old_sidearm {
             frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), old.instance, ids));
         }
@@ -428,6 +416,14 @@ impl Inventory {
         Some((item.item_type, grenade))
     }
 
+    /// Fills an emptied gadget without telling the client, whose own resupply already has.
+    pub fn restock_empty_gadget(&mut self) {
+        let Some(item) = self.gadget else { return };
+        if self.gadget_ammo.is_some_and(|ammo| ammo.clip + ammo.reserve == 0) {
+            self.gadget_ammo = content::get().ammo(item.item_type);
+        }
+    }
+
     /// The client's swap of a deployed C4 with its detonator in the gadget slot, and back. The detonator is a new
     /// item the server adds and equips like a granted gadget; the C4 returns by being equipped again. Returns the
     /// inventory frames when the swap applies.
@@ -474,6 +470,14 @@ impl Inventory {
         let ammo = self.gadget_ammo.as_mut()?;
         if ammo.clip < full.clip { ammo.clip += 1; } else if ammo.reserve < full.reserve { ammo.reserve += 1; }
         Some(ammo_snapshot(build, agent, &[(item.instance, *ammo)], ids))
+    }
+
+    /// The server's count of the equipped gadget, for a client whose own count ran ahead of it.
+    pub fn gadget_snapshot(&self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        match (self.gadget, self.gadget_ammo) {
+            (Some(item), Some(ammo)) => ammo_snapshot(build, agent, &[(item.instance, ammo)], ids),
+            _ => Vec::new(),
+        }
     }
 
     pub fn replenish_gadget(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
@@ -573,45 +577,39 @@ impl Inventory {
         self.weapons.iter().chain([&self.signature, &self.ability_weapon, &self.sidearm]).flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
     }
 
-    /// Draws the granted shield sidearm: no client graph equips it, and the shield graph cancels
-    /// itself when the held weapon is anything else.
-    pub fn activate_sidearm(&mut self, build: &Build, agent: Id, item_type: Id, ammo: Ammo, ids: &IdTable) -> Vec<u8> {
-        let item = self.granted_sidearm.unwrap_or(Item::new(Id::NULL, item_type, SIGNATURE_SLOT));
+    /// Gives and draws the shield's sidearm: no client graph equips it, and the shield graph cancels
+    /// itself when the held weapon is anything else. It is in the inventory only while the shield is up,
+    /// or the player could switch to it at any time.
+    pub fn activate_sidearm(&mut self, build: &Build, agent: Id, item_type: Id, ammo: Ammo, ids: &mut IdTable) -> Vec<u8> {
+        let held = self.granted_sidearm;
+        let item = held.unwrap_or_else(|| Item::new(self.instance(), item_type, SIGNATURE_SLOT));
+        self.granted_sidearm = Some(item);
         self.sidearm = Some(Weapon::new(build, item, ammo, Vec::new()));
-        if item.instance == Id::NULL { return Vec::new(); }
+        let mut frames = Vec::new();
+        if held.is_none() {
+            frames.extend(events::announce(build, ids, &[item.item_type, item.instance]));
+            let add = Route { codec: build.codec, delimiter: build.events.inventory_add, agent };
+            frames.extend(add_item(add, self.sequence(), &item, &[], u16::try_from(SIGNATURE_SLOT).expect("signature slot"), ids));
+        }
         let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
-        let mut frames = ammo_snapshot(build, agent, &[(item.instance, ammo)], ids);
         frames.extend(equip_item(equip, self.sequence(), &item, &[], EQUIP_WEAPON, ids));
+        frames.extend(ammo_snapshot(build, agent, &[(item.instance, ammo)], ids));
         frames
     }
 
-    /// Ends the shield sidearm and draws the selected primary or secondary again.
+    /// Takes the shield sidearm away and draws the selected primary or secondary again.
     pub fn holster_sidearm(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
         if self.sidearm.take().is_none() { return Vec::new(); }
-        let Some(selected) = &self.weapons[self.selected_weapon] else { return Vec::new() };
-        let (item, modifiers) = (selected.item, selected.modifiers.clone());
-        let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
-        equip_item(equip, self.sequence(), &item, &modifiers, EQUIP_WEAPON, ids)
-    }
-
-    pub fn bind_sidearm(&mut self, instance: Id, item_type: Id) -> bool {
-        let Some(weapon) = &mut self.sidearm else { return false };
-        if weapon.item.item_type != item_type || instance == Id::NULL {
-            return false;
+        let mut frames = self.draw_selected(build, agent, ids);
+        if let Some(item) = self.granted_sidearm.take() {
+            frames.extend(destroy_item(build.codec, build.events.inventory_destroy, agent, self.sequence(), item.instance, ids));
         }
-        if weapon.item.instance == Id::NULL {
-            weapon.item.instance = instance;
-        }
-        weapon.item.instance == instance
-    }
-
-    pub fn clear_sidearm(&mut self) -> Option<Id> {
-        self.sidearm.take().map(|weapon| weapon.item.instance).filter(|&id| id != Id::NULL)
+        frames
     }
 
     /// The shield sidearm once its item is granted, as a held weapon.
     pub fn sidearm_weapon(&self) -> Option<HeldWeapon> {
-        let weapon = self.sidearm.as_ref().filter(|weapon| weapon.item.instance != Id::NULL)?;
+        let weapon = self.sidearm.as_ref()?;
         Some(HeldWeapon { item: weapon.item.instance, item_type: weapon.item.item_type, ammo: weapon.ammo, capacity: weapon.capacity })
     }
 
@@ -621,7 +619,7 @@ impl Inventory {
     }
 
     pub fn is_sidearm(&self, item: Id) -> bool {
-        self.sidearm.as_ref().is_some_and(|weapon| weapon.item.instance != Id::NULL && weapon.item.instance == item)
+        self.sidearm.as_ref().is_some_and(|weapon| weapon.item.instance == item)
     }
 
     pub fn is_signature(&self, item: Id) -> bool {
@@ -2030,13 +2028,11 @@ mod tests {
     fn sidearm_enforces_zero_reserve_and_rejects_reloads() {
         let mut inventory = Inventory::default();
         let sidearm_type = Id::from_guid("5C421F5C6229DCDF0002D1944C456948").unwrap();
-        let sidearm_id = Id { low: 0x9999, high: 1 };
         let build = season3();
-        inventory.activate_sidearm(build, LOCAL_PLAYER, sidearm_type, Ammo { clip: 30, reserve: 0 }, &IdTable::default());
-        assert!(inventory.has_sidearm());
-        assert!(!inventory.is_sidearm(sidearm_id));
-
-        assert!(inventory.bind_sidearm(sidearm_id, sidearm_type));
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.activate_sidearm(build, LOCAL_PLAYER, sidearm_type, Ammo { clip: 30, reserve: 0 }, &mut ids);
+        let sidearm_id = inventory.sidearm_weapon().expect("a sidearm").item;
         assert!(inventory.is_sidearm(sidearm_id));
         assert!(inventory.is_skill_weapon(sidearm_id));
         assert_eq!(inventory.weapon(sidearm_id).unwrap().0, Ammo { clip: 30, reserve: 0 });
@@ -2079,7 +2075,8 @@ mod tests {
         }]);
         assert_eq!(inventory.on_weapon(&action), None);
 
-        assert_eq!(inventory.clear_sidearm(), Some(sidearm_id));
+        inventory.holster_sidearm(build, LOCAL_PLAYER, &ids);
+        assert!(inventory.granted_sidearm.is_none(), "nothing left to switch to");
         assert!(!inventory.has_sidearm());
     }
 
