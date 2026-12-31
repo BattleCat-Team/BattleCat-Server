@@ -110,9 +110,9 @@ impl Command {
             ("botammo", ["on"]) => Self::BotAmmo(true),
             ("botammo", ["off"]) => Self::BotAmmo(false),
             ("addbots", [change]) => {
-                let most = 2 * super::match_world::TEAM_LIMIT as i32;
-                let change = change.parse::<i32>().ok().filter(|change| *change != 0 && (-most..=most).contains(change))
-                    .with_context(|| format!("addbots takes a whole number from -{most} to {most}, not 0"))?;
+                // The match stops at its limits, so a large number fills or empties it.
+                let change = change.parse::<i32>().ok().filter(|change| *change != 0 && (-999..=999).contains(change))
+                    .context("addbots takes a whole number from -999 to 999, not 0")?;
                 Self::AddBots(change)
             }
             ("bots", [verb, args @ ..]) => {
@@ -421,7 +421,7 @@ mod tests {
     fn bots_are_added_and_removed_by_a_signed_count() {
         assert_eq!(Command::parse("addbots", &["1"]).unwrap(), Some(Command::AddBots(1)));
         assert_eq!(Command::parse("addbots", &["-128"]).unwrap(), Some(Command::AddBots(-128)));
-        for args in [&[][..], &["0"], &["129"], &["x"], &["1", "2"]] { assert!(Command::parse("addbots", args).is_err(), "{args:?}"); }
+        for args in [&[][..], &["0"], &["1000"], &["x"], &["1", "2"]] { assert!(Command::parse("addbots", args).is_err(), "{args:?}"); }
     }
 
     #[test]

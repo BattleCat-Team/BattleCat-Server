@@ -32,8 +32,8 @@ pub struct Placement {
 
 fn searched() -> bool { true }
 
-/// The most players of one team, bots included.
-pub const TEAM_LIMIT: usize = 64;
+/// The most players of one team, bots included. With more than about 50 bots the server falls behind its tick rate.
+pub const TEAM_LIMIT: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {

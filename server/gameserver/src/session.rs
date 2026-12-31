@@ -55,8 +55,8 @@ use packets::Packets;
 const RUNTIME_STREAMS: [u16; 3] = [2, 3, 4];
 const QUEUE_CAPACITY: usize = 32;
 /// Room for several seconds of frames while the stream is blocked by a client hitch or packet loss: a full
-/// 6v6 sends ~20 frames per 33 ms tick, so the former 256 slots overflowed (DELTA-24) after a 0.5 s stall. A 64v64
-/// sends ten times as many.
+/// 6v6 sends ~20 frames per 33 ms tick, so the former 256 slots overflowed (DELTA-24) after a 0.5 s stall. A 24v24
+/// sends four times as many.
 const OUTGOING_CAPACITY: usize = 65536;
 /// Queued frames written to the stream in one call once it unblocks.
 const WRITE_BATCH: usize = 256;

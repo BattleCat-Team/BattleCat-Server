@@ -9373,24 +9373,24 @@ mod tests {
         assert_eq!(change(&mut instance, 1), [1, 12, 7, 6]);
         assert_eq!(change(&mut instance, 1), [1, 13, 7, 7]);
         assert_eq!(change(&mut instance, -1), [-1, 12, 7, 6]);
-        assert_eq!(change(&mut instance, 128), [115, 127, 64, 64], "up to the limit");
-        assert_eq!(change(&mut instance, 1), [0, 127, 64, 64]);
+        assert_eq!(change(&mut instance, 128), [35, 47, 24, 24], "up to the limit");
+        assert_eq!(change(&mut instance, 1), [0, 47, 24, 24]);
         let names: std::collections::HashSet<_> = instance.members.iter().map(|seat| seat.member.admission.player.name.clone()).collect();
-        assert_eq!(names.len(), 128, "every bot has its own name");
+        assert_eq!(names.len(), 48, "every bot has its own name");
         // Bots choose their kit and spawn within a few seconds.
         for _ in 0..150 {
             crate::game::time::advance(Duration::from_millis(33));
             instance.on_tick();
-            if instance.members[0].member.remotes.len() == 127 { break; }
+            if instance.members[0].member.remotes.len() == 47 { break; }
         }
-        assert_eq!(instance.members[0].member.remotes.len(), 127);
+        assert_eq!(instance.members[0].member.remotes.len(), 47);
         let mut shown = [0; 2];
         while let Ok((name, frames)) = queue.try_recv() {
             if name == "remote-player" { shown[usize::from(matches!(frames.note, Some(Note::Creates(..))))] += 1; }
         }
         let packed = instance.members.iter().skip(1).filter(|seat| seat.slot < PACKED_SOLDIERS).count();
-        assert_eq!(shown, [127 - packed, packed], "the packets have places for the first soldiers only");
-        assert_eq!(change(&mut instance, -128), [-127, 0, 1, 0]);
+        assert_eq!(shown, [47 - packed, packed], "the packets have places for the first soldiers only");
+        assert_eq!(change(&mut instance, -128), [-47, 0, 1, 0]);
         assert!(instance.members[0].member.remotes.is_empty());
     }
 
