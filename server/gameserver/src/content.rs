@@ -925,7 +925,8 @@ pub enum FieldEffect {
     ShockPunch { cooldown_ms: u64, shock_punch: ShockPunch },
     Damage { charge: Option<i32>, cooldown_ms: Option<u64>, area_damage: AreaDamage, object: Option<PredictedObject>, activation: Option<FieldActivation> },
     /// An ability whose deployment graph runs entirely in its user's client; the server times the use and its cooldown.
-    Timed { cooldown_ms: u64 },
+    /// Ending the graph from outside skips its own cleanup, which `cleanup_action` (a status it listens for) runs.
+    Timed { cooldown_ms: u64, cleanup_action: Id },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -1812,7 +1813,8 @@ mod tests {
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
-        assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
+        assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000,
+            cleanup_action: guid("5C421F5C60ED5CC7000C6396C564AC84") }));
         assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 30);
         assert!(matches!(get().ability(guid("2736EF8C643512F500030654DF92D201")).unwrap().mechanic,
             Some(Mechanic::EquippedTimed(timed)) if timed.teleport.is_some_and(|t| t.damage == 300.0 && t.range == 100.0)));

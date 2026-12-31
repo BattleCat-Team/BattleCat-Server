@@ -1,6 +1,6 @@
 //! Lockout, EMPs and the Spiderbots' areas: what each sweep does to the hostile players and devices inside it.
 use super::*;
-use super::super::{events::{self, TalentRuleState}, progression, skills, talents::{Disruption, Shock}};
+use super::super::{damage_feedback, events::{self, TalentRuleState}, progression, skills, talents::{Disruption, Shock}};
 use crate::content::{DestroyedScore, GrenadeEffect, Lockout, SelfStatus, ShockPunch};
 
 struct Sweep {
@@ -263,7 +263,8 @@ impl Instance {
 
     /// Devices an EMP disables for a while instead of damaging them.
     fn stun_devices(&mut self, sweeps: &[Sweep]) {
-        for seat in &mut self.members {
+        let mut stunned = Vec::new();
+        for (index, seat) in self.members.iter_mut().enumerate() {
             let member = &mut seat.member;
             let now = member.server_clock();
             let conn = member.conn();
@@ -279,10 +280,33 @@ impl Instance {
                 if !sweep.standing {
                     if gameplay.devices_swept_by.contains(&key) { continue; }
                     gameplay.devices_swept_by.push(key);
+                    if sweep.emp { stunned.push((sweep.controller, index, conn, *device, sweep.weapon)); }
                 }
                 device.disrupt(now, sweep.lockout.status_ms);
             }
         }
+        for (attacker, index, owner, device, weapon) in stunned {
+            let Some(attacker) = self.index_of(attacker) else { continue };
+            self.confirm_deployment_hit(attacker, owner, device, weapon, device.position(), 0., false);
+            // The marker takes a point off the health the attacker sees; the device lost none.
+            self.members[index].member.gameplay.as_mut().expect("device owner").player.abilities.show_deployment_health();
+            self.show(index);
+        }
+    }
+
+    /// The hit marker of an EMP on a soldier it did no damage to, as a flashbang gives its thrower.
+    fn confirm_emp_hit(&mut self, attacker: usize, victim: usize, weapon: Id, origin: [f32; 3]) {
+        let Some(position) = self.index_of(victim).and_then(|index| self.members[index].member.gameplay.as_ref())
+            .map(|gameplay| above(gameplay.player.position.position, BODY_HEIGHT)) else { return };
+        let member = &mut self.members[attacker].member;
+        if member.brain.is_some() { return; }
+        let Some(target) = member.remotes.get(&victim).and_then(|remote| remote.as_ref()).map(|remote| remote.entity) else { return };
+        let hit = damage_feedback::Hit { source: LOCAL_PLAYER, target, weapon, origin, position,
+            part: crate::content::TargetPart::Body, damage: 0., health_lost: 1, killed: false };
+        let frames = hit.message_with_options(member.build, &mut member.ids, damage_feedback::COMBAT_SOURCE_SKILLSCRIPT,
+            damage_feedback::DAMAGE_TYPE_PHYSICAL, true);
+        self.log.event("emp-hit", json!({"instance": self.id, "attacker": member.conn(), "victim": victim}));
+        self.members[attacker].send(("emp-hit", frames), &self.log);
     }
 
     fn damage_swept_deployments(&mut self, sweeps: &[Sweep]) {
@@ -299,17 +323,22 @@ impl Instance {
                 self.damage_deployment(attacker, index, sweep.device_damage, sweep.weapon, None);
                 continue;
             }
-            let member = &mut self.members[index].member;
-            let now = member.server_clock();
-            let practice = member.gameplay.as_mut().expect("device owner");
-            practice.player.abilities.damage_deployment(sweep.device_damage, now);
-            let deployment = practice.player.abilities.deployment.expect("destroyed device");
-            if deployment.linked() {
-                let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
-                self.members[index].send(("lockout-device", frames), &self.log);
-            }
-            self.show(index);
+            self.destroy_deployment(index, sweep.device_damage, "lockout-device");
         }
+    }
+
+    /// Damages the device of `index` with nobody to credit.
+    pub(super) fn destroy_deployment(&mut self, index: usize, damage: f32, label: &'static str) {
+        let member = &mut self.members[index].member;
+        let now = member.server_clock();
+        let practice = member.gameplay.as_mut().expect("device owner");
+        practice.player.abilities.damage_deployment(damage, now);
+        let deployment = practice.player.abilities.deployment.expect("destroyed device");
+        if deployment.linked() {
+            let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
+            self.members[index].send((label, frames), &self.log);
+        }
+        self.show(index);
     }
 
     fn damage_swept_wires(&mut self, sweeps: &[Sweep]) {
@@ -422,7 +451,7 @@ impl Instance {
             for sweep in sweeps {
                 let Some(reached) = reach_player(member, sweep) else { continue };
                 frames.extend(reached);
-                applied.push((sweep.controller, sweep.weapon, conn));
+                applied.push((sweep.controller, sweep.weapon, conn, (sweep.emp && !sweep.standing).then_some(sweep.position)));
                 self.log.event("lockout-reached", json!({"instance": self.id, "source": sweep.key.0, "victim": conn}));
             }
             let now_state = member.gameplay.as_ref().expect("a playing member").disruption.map(|d| (d.instance, d.until));
@@ -430,8 +459,9 @@ impl Instance {
             if !frames.is_empty() { seat.send(("lockout", frames), &self.log); }
         }
         for index in changed { self.show(index); }
-        for (controller, weapon, victim) in applied {
+        for (controller, weapon, victim, burst) in applied {
             if let Some(index) = self.index_of(controller) {
+                if let Some(origin) = burst { self.confirm_emp_hit(index, victim, weapon, origin); }
                 let member = &mut self.members[index].member;
                 member.badges.swept(member.server_clock(), victim, weapon);
             }

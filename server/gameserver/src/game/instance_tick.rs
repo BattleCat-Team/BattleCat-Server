@@ -150,7 +150,9 @@ impl Instance {
                 let member = &mut seat.member;
                 if is_match && is_player { track_challenge_state(member, tick_ms); }
                 let clock = member.server_clock();
-                if member.tick(clock).is_none_or(|reply| seat.send(reply, log)) { return true; }
+                let reply = member.tick(clock);
+                member.let_leave();
+                if reply.is_none_or(|reply| seat.send(reply, log)) { return true; }
             }
             let member = &mut seat.member;
             save_booster_usage(member, self.instances.backend.as_ref(), log);
@@ -238,6 +240,11 @@ impl Instance {
             }
             GameModeState::PostRoundLogic => self.end_round(),
             GameModeState::PostGameVictory => {
+                // Nobody uses an ability any more, and clients leave from here on.
+                for seat in &mut self.members {
+                    let frames = seat.member.leave_world(seat.member.server_clock());
+                    if !frames.is_empty() { seat.send(("leave-cleanup", frames), &self.log); }
+                }
                 self.send_escort("escort-victory-doors", |escort, member| escort.victory_doors(member.build, &member.ids));
                 self.prepare_mvp();
             }

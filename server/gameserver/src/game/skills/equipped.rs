@@ -143,11 +143,16 @@ impl Field {
     }
     pub fn cooldown_ms(self) -> Option<u64> {
         if let FieldEffect::Damage { cooldown_ms, .. } = self.field.effect { return cooldown_ms; }
-        let (FieldEffect::Shield { cooldown_ms, .. } | FieldEffect::Timed { cooldown_ms } | FieldEffect::ShockPunch { cooldown_ms, .. }) = self.field.effect else { return None; };
+        let (FieldEffect::Shield { cooldown_ms, .. } | FieldEffect::Timed { cooldown_ms, .. } | FieldEffect::ShockPunch { cooldown_ms, .. }) = self.field.effect else { return None; };
         Some(cooldown_ms)
     }
 
     pub fn equip_script(self) -> Id { self.field.equip_script }
+
+    /// The status that makes the graph undo what it changed in its user's client, if stopping it would not.
+    pub fn cleanup_action(self) -> Option<Id> {
+        if let FieldEffect::Timed { cleanup_action, .. } = self.field.effect { Some(cleanup_action) } else { None }
+    }
 
     pub fn activation_wait_node(self) -> Option<i32> {
         let FieldEffect::Damage { activation: Some(activation), .. } = self.field.effect else { return None; };

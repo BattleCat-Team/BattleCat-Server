@@ -83,6 +83,9 @@ use world::{World, WorldKind};
 
 /// A camera the owner validates sits at the eyes (captured 1.55 m above the feet); movement between the
 /// client's input and this request is allowed for, as for shot origins.
+/// How long a client gets to undo what an ended ability changed before it leaves the world.
+pub const FIELD_CLEANUP: Duration = Duration::from_millis(abilities::FIELD_CLEANUP_MS);
+
 const CAMERA_HEIGHT: f32 = 1.55;
 const CAMERA_TOLERANCE: f32 = 4.;
 /// How often the selection of a player who joins a running match is sent until the client answers it.
@@ -209,6 +212,8 @@ pub struct Member {
     native_spawn_confirmed: bool,
     /// Session time at which the Practice session's time is up.
     session_ends_at: Option<u64>,
+    /// Answered once the player's client can leave this world.
+    leaving: Option<tokio::sync::oneshot::Sender<()>>,
     /// Stand-ins for other players shown to this player (admin `bot`).
     bots: u64,
     /// A stand-in that replays this player's own input (admin `mirror`).
@@ -325,7 +330,7 @@ impl Member {
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
             latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), relay_budget: plausibility::RelayBudget::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
-            session_ends_at: None, bots: 0, mirror: None, relayed: None,
+            session_ends_at: None, leaving: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             match_character_xp: HashMap::new(), booster_used_ms: [0; 2], last_booster_tick: None, match_medal_kills: HashMap::new(), action_medals: HashMap::new(), last_kill_at: None, match_badge_stats: HashMap::new(), badges: badges::Badges::default(),
             legacy_progress_dirty: false, sent_legacy_progress: HashMap::new(),
@@ -888,6 +893,19 @@ impl Member {
         u64::try_from(crate::game::time::since(self.started).as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// What the client needs before it leaves this world for another.
+    pub fn leave_world(&mut self, server_clock: u64) -> Vec<u8> {
+        let Some(gameplay) = self.gameplay.as_mut() else { return Vec::new() };
+        let player = &mut gameplay.player;
+        player.abilities.leave_world(self.build, &mut player.inventory, &self.ids, server_clock)
+    }
+
+    /// Answers a leave request once the client has nothing left to clean up.
+    pub fn let_leave(&mut self) {
+        if self.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.abilities.cleaning_up()) { return; }
+        if let Some(leaving) = self.leaving.take() { let _ = leaving.send(()); }
+    }
+
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Reply> {
         let gameplay = self.gameplay.as_mut()?;
@@ -908,7 +926,7 @@ impl Member {
         if self.session_ends_at.is_some_and(|end| server_clock >= end) {
             self.session_ends_at = None;
             self.log.event("practice-session-ended", json!({"conn": self.conn}));
-            return Some(("practice-session-ended", Vec::new()));
+            return Some(("practice-session-ended", self.leave_world(server_clock)));
         }
         None
     }
@@ -1182,6 +1200,11 @@ impl Member {
                 if (practice.rejected_shots, practice.implausible_moves) != suspicion {
                     self.log.event("implausible-input", json!({"conn": self.conn, "rejectedShots": practice.rejected_shots,
                         "implausibleMoves": practice.implausible_moves}));
+                }
+                if practice.player.abilities.take_field_cleaned() { self.log.event("ability-field-cleaned", json!({"conn": self.conn})); }
+                if let Some((item, sequence)) = practice.player.abilities.take_refused_throw() {
+                    self.log.event("throw-refused", json!({"conn": self.conn, "sequence": sequence,
+                        "item": practice.player.inventory.item_type(item).map(Id::to_guid)}));
                 }
                 for refused in practice.refused_ammo.drain(..) {
                     self.log.event("ammo-corrected", json!({"conn": self.conn, "weapon": refused.weapon.to_guid(),

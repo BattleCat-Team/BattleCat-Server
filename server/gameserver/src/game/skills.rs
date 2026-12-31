@@ -330,6 +330,12 @@ pub struct StartRequest {
 }
 
 impl StartRequest {
+    /// Whether this graph belongs to a use of the item `item_type`: its deploy info names it.
+    pub fn deploys(&self, item_type: Id) -> bool {
+        let named = format!("WeaponItemTypeUID = #{}", item_type.to_guid());
+        self.arguments.iter().any(|argument| argument.type_name == "SkillScriptDeployInfoDataType" && argument.text.contains(&named))
+    }
+
     /// Server starts use indexed IDs, announced before this frame.
     pub fn message(&self, ids: &IdTable, build: &Build) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);

@@ -129,6 +129,8 @@ pub enum Input {
     Admin { conn: usize, command: admin::Command, answer: oneshot::Sender<anyhow::Result<Value>> },
     /// The player moves on to another server and keeps matchmaking.
     Depart { conn: usize },
+    /// The player asked for the menu, which their client loads once `cleaned` is answered.
+    Leave { conn: usize, cleaned: oneshot::Sender<()> },
     /// Forces a stalled 0% menu session back through level_frontend via changeServer before ready.
     RecoverMenu { conn: usize },
     /// Another player entering this world.
@@ -1531,7 +1533,7 @@ impl Instance {
 
     /// The shooter's hit marker for a device. Devices are agents (NPCs), so the soldiers' damage notification serves them.
     #[allow(clippy::too_many_arguments)]
-    fn confirm_deployment_hit(&mut self, shooter: usize, owner: usize, deployment: super::skills::Deployment, weapon: Id,
+    pub(super) fn confirm_deployment_hit(&mut self, shooter: usize, owner: usize, deployment: super::skills::Deployment, weapon: Id,
         position: [f32; 3], damage: f32, killed: bool) {
         let member = &mut self.members[shooter].member;
         if member.brain.is_some() { return; }
@@ -4458,6 +4460,14 @@ impl Instance {
             let member = &self.members[index].member;
             let Some(deployment) = member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { continue };
             if deployment.spiderbot().is_none() { continue; }
+            // The deploy graph's owner death handler kills the bot with the player it serves.
+            let controller = deployment.taken_by().map_or(member.conn(), |(by, _)| by);
+            if !self.members.iter().any(|seat| seat.member.conn() == controller
+                && seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive())) {
+                self.log.event("spiderbot-owner-died", json!({"instance": self.id, "owner": member.conn(), "controller": controller}));
+                self.destroy_deployment(index, f32::MAX, "spiderbot-owner-died");
+                continue;
+            }
             if let Some(victim) = deployment.prey() {
                 // The riding bot's hit box sits on its victim's head, where it can be shot off.
                 let head = self.members.iter().find(|seat| seat.member.conn() == victim)
@@ -4467,7 +4477,6 @@ impl Instance {
                 }
                 continue;
             }
-            let controller = deployment.taken_by().map_or(member.conn(), |(by, _)| by);
             let team = deployment.taken_by().map_or(member.team, |(_, team)| team);
             // The v1 bot hunts the nearest hostile soldier it can see; otherwise it stays with its controller.
             let prey = deployment.hunter().and_then(|hunter| {
@@ -6668,6 +6677,57 @@ mod tests {
         instance.spiderbots();
         assert!(opcodes(&mut queues[0]).contains(&events.npc_motion_plan.unwrap()), "the owner's client");
         assert!(opcodes(&mut queues[1]).contains(&events.npc_motion_plan.unwrap()), "an observer's client");
+        // It dies with the player it serves: after a hijack that is the hijacker, not its owner.
+        let member = &mut instance.members[0].member;
+        let mut hijacked = member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap();
+        let own = hijacked;
+        hijacked.take_over(2, Some(Bravo));
+        member.gameplay.as_mut().unwrap().player.abilities.deployment = Some(hijacked);
+        member.gameplay.as_mut().unwrap().player.health = 0.;
+        instance.spiderbots();
+        assert!(device_stands(&instance, 0), "its owner's death does not matter to a hijacked bot");
+        instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.deployment = Some(own);
+        for queue in &mut queues { while queue.try_recv().is_ok() {} }
+        instance.spiderbots();
+        assert!(!device_stands(&instance, 0));
+        assert!(!opcodes(&mut queues[1]).is_empty(), "an observer's client is told");
+    }
+
+    #[tokio::test]
+    async fn a_leave_request_waits_for_eagle_vision_to_clean_up() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 40.)], 0);
+        for seat in &mut instance.members { seat.member.gameplay.as_mut().unwrap().player.abilities.field = None; }
+        let conn = instance.members[0].member.conn();
+        // Nothing runs: the answer comes at once.
+        let (cleaned, mut wait) = tokio::sync::oneshot::channel();
+        instance.handle(Input::Leave { conn, cleaned });
+        assert!(wait.try_recv().is_ok());
+
+        let eagle_vision = Id::from_guid("D678526962E956370002E13FA9E01A0D").unwrap();
+        let Some(crate::content::Mechanic::DeployedField(field)) = crate::content::get().ability(eagle_vision).unwrap().mechanic else { panic!("Eagle Vision") };
+        let member = &mut instance.members[0].member;
+        let request = super::super::skills::StartRequest { actor: LOCAL_PLAYER, scripts: [field.deploy_script, field.equip_script, field.equip_script],
+            instance: Id { high: 1, low: 42 }, arguments: Vec::new(), flags: field.flags, reused_instance: false };
+        let now = member.server_clock();
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        let ultimate = crate::content::get().faction(9).unwrap().ultimate;
+        player.inventory.grant_skills(build, LOCAL_PLAYER, eagle_vision, ultimate, &mut member.ids);
+        player.abilities.on_skill_start(build, &mut player.inventory, &request, &mut member.ids, now, [0.; 3]).unwrap();
+        opcodes(&mut queues[0]);
+        let (cleaned, mut wait) = tokio::sync::oneshot::channel();
+        instance.handle(Input::Leave { conn, cleaned });
+        assert!(opcodes(&mut queues[0]).contains(&build.events.talent_rule.unwrap()), "the graph is told to clean up");
+        assert!(wait.try_recv().is_err(), "the client still has to run its cleanup");
+        let frame = crate::wire::Message::parse(&fixture!("season3-biovida-cooldown-input")).unwrap();
+        let mut reported = input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().skill_cooldowns.remove(0);
+        reported.script = field.equip_script;
+        let member = &mut instance.members[0].member;
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.abilities.on_cooldowns(build, &mut player.inventory, &[reported], &mut member.ids, now + 50);
+        member.let_leave();
+        assert!(wait.try_recv().is_ok(), "its cooldown report comes after the cleanup");
     }
 
     #[tokio::test]
@@ -9068,6 +9128,8 @@ mod tests {
         let g1 = instance.members[1].member.gameplay.as_ref().unwrap();
         assert!(!g1.player.abilities.deployment.unwrap().alive(), "EMP destroys unfolding Highwaymen turret");
         assert!(g1.player.abilities.placed_mines().is_empty(), "EMP disarms hostile Proximity Mine");
+        let markers = opcodes(&mut queues[0]).into_iter().filter(|&opcode| opcode == build.events.damage_feedback).count();
+        assert_eq!(markers, 1, "the thrower gets a hit marker for the soldier; their client does not know the unfolding turret yet");
         assert!(instance.members[0].member.stats.score >= score_before + 100, "EMP credits both destroyed devices");
     }
 

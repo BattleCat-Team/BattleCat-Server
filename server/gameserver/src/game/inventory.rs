@@ -398,6 +398,11 @@ impl Inventory {
         other.items().into_iter().filter(|&(_, other_type)| other_type == item_type).nth(rank).map(|(item, _)| item)
     }
 
+    /// The type of the item `instance`, if this inventory holds it.
+    pub fn item_type(&self, instance: Id) -> Option<Id> {
+        self.items().into_iter().find(|&(item, _)| item == instance).map(|(_, item_type)| item_type)
+    }
+
     /// Every item instance with its type: weapons with their attachments, gadget, skills,
     /// skill modules and outfit.
     fn items(&self) -> Vec<(Id, Id)> {
