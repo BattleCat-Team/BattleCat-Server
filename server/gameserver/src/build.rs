@@ -251,6 +251,9 @@ pub struct Events {
     /// A spectator enters or leaves their target's view; to the target, whether to stream its camera (S3 397).
     #[serde(default)]
     pub spectator_view: Option<u16>,
+    /// What players may watch besides their teammates (S3 529, `BCShared_PvPUpdateRegisteredSpectatorTargets`).
+    #[serde(default)]
+    pub registered_spectator_targets: Option<u16>,
     pub throw_confirmation: u16,
     /// Native skill-graph start, sent by the client for its predictions and by the server.
     pub skill_start: u16,

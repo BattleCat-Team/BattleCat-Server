@@ -261,7 +261,7 @@ pub struct Member {
     faction_playtime_ms: HashMap<i32, u64>,
     /// This player's latest death record until they react to it.
     death_record: Option<Id>,
-    /// The teammate this player watches while out for the round, and whether through their eyes.
+    /// What this player watches while out for the round.
     spectating: Option<spectating::Watch>,
     /// The client streams its camera for teammates who watch through its eyes.
     watched: bool,

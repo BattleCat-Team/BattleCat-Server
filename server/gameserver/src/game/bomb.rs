@@ -235,6 +235,14 @@ impl Bomb {
         match self.stage { Stage::Planted { site, .. } => Some(site), _ => None }
     }
 
+    /// The terminal that players without living teammates may watch: the planted one, until the next round.
+    pub fn watchable(&self) -> Option<Id> {
+        match self.stage {
+            Stage::Planted { site, .. } | Stage::Defused { site } | Stage::Exploded { site } => Some(Self::terminal_prop(site)),
+            Stage::Idle | Stage::Live(_) => None,
+        }
+    }
+
     pub fn hold(&self) -> Option<Hold> { self.hold }
 
     /// The terminals' solid bodies (`pr_gm_017_002.mphys`: 0.96 m square, 2.34 m high), which the map's collision lacks.
@@ -442,6 +450,7 @@ impl Bomb {
         let mut w = Writer::with_ids(ids);
         super::zone_control::write_components(&mut w, &self.prompts());
         frames.extend(w.into_message(build.events.object_state));
+        frames.extend(super::spectating::register(build, self.watchable().as_slice(), ids));
         frames
     }
 

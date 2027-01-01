@@ -5,11 +5,19 @@
 //! (397: target, on), and the target's client then streams its camera (396: direction, field of view) for it.
 use crate::{build::Build, wire::{Id, IdTable, Reader, Writer}};
 
-/// Whom a player watches.
+/// What a player watches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Watch {
-    pub conn: usize,
-    pub through_eyes: bool,
+pub enum Watch {
+    Teammate { conn: usize, through_eyes: bool },
+    /// The planted bomb, once no teammate is left.
+    Bomb,
+}
+
+impl Watch {
+    /// The teammate through whose eyes the player looks.
+    pub fn through_eyes_of(self) -> Option<usize> {
+        match self { Self::Teammate { conn, through_eyes: true } => Some(conn), _ => None }
+    }
 }
 
 /// A client's request to watch `target`.
@@ -39,6 +47,18 @@ impl Request {
     pub fn refuse(self, build: &Build, ids: &IdTable) -> Vec<u8> {
         Self { target: Id::NULL, ..self }.confirm(build, ids)
     }
+}
+
+/// Replaces the targets offered beside the teammates. The client offers them only while no teammate can be watched.
+pub fn register(build: &Build, targets: &[Id], ids: &IdTable) -> Vec<u8> {
+    let Some(opcode) = build.events.registered_spectator_targets else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.uint(targets.len() as u32);
+    for &target in targets {
+        w.id(target);
+        w.boolean(true); // Only without a living teammate.
+    }
+    w.into_message(opcode)
 }
 
 /// Makes a spectator pick another target, or stop when none is left.
@@ -91,6 +111,16 @@ mod tests {
         assert_eq!(Message::parse(&request.refuse(season3(), &ids)).unwrap().body, [0, 6]);
         assert!(request.confirm(season2(), &ids).is_empty(), "the Season 2 event is not known");
         assert!(Request::read(&[1]).is_err());
+    }
+
+    #[test]
+    fn registered_targets_are_offered_without_a_teammate() {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let packet = Message::parse(&register(season3(), &[LOCAL_PLAYER], &ids)).unwrap();
+        assert_eq!((packet.opcode, &packet.body[..]), (529, &[1, 1, 1][..]));
+        assert_eq!(Message::parse(&register(season3(), &[], &ids)).unwrap().body, [0]);
+        assert!(register(season2(), &[], &ids).is_empty(), "the Season 2 event is not known");
     }
 
     #[test]

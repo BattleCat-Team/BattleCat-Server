@@ -5696,6 +5696,80 @@ mod tests {
         assert_eq!(gameplay.player.position.position, plan.round_spawn(true, 1).position);
     }
 
+    #[tokio::test]
+    async fn the_planted_bomb_can_be_watched_once_no_teammate_is_left() {
+        use super::super::{bomb::Bomb, loadout::LoadoutId, match_world, spectating::Watch};
+        use crate::wire::{FrameReader, Message, Writer};
+        let build = crate::build::season3();
+        let log = log("bomb-spectator");
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, searched: true, rating: None,
+            id: "00000000-0000-0000-0000-000000000009".into(), map: "arena".into(),
+            mode: "bomb".into(), playlist: None, capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 0,
+        }).unwrap();
+        let bravo = match_world::Plan { team: team::Team::Bravo, spawn: plan.round_spawn(false, 0), ..plan };
+        let (mut members, mut queues) = (Vec::new(), Vec::new());
+        for (slot, mut member) in [match_member(1, plan, &log), match_member(2, plan, &log), match_member(3, bravo, &log)].into_iter().enumerate() {
+            member.bootstrap().unwrap();
+            member.on_player_ready(0).unwrap();
+            member.ready = true;
+            member.gameplay.as_mut().unwrap().on_loadout(build, LoadoutId::Custom(0), &mut member.ids).unwrap();
+            let spawn = member.match_plan().unwrap().spawn;
+            member.gameplay.as_mut().unwrap().respawn(build, spawn, &mut member.ids, 0).unwrap();
+            let (outgoing, queue) = channel(256);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: slot as u64 });
+        }
+        let now = crate::game::time::now();
+        let mut instance = instance(WorldKind::Match, Some(match_world::Flow::new(plan, now)), members, &log);
+        let mut play = bomb::Play::new(&plan).unwrap();
+        // Alpha's second player plants at A.
+        let ticks = [0, 1, 20].map(|seconds| now + Duration::from_secs(seconds));
+        play.bomb.start_round(team::Team::Alpha);
+        play.bomb.open();
+        play.bomb.tick(ticks[0], &[(2, team::Team::Alpha, play.bomb.detonator_home())], |_| true);
+        let planter = [(2, team::Team::Alpha, play.bomb.terminal(0))];
+        play.bomb.begin(ticks[1], planter[0]).unwrap();
+        play.bomb.tick(ticks[2], &planter, |_| true);
+        assert_eq!(play.bomb.armed(), Some(0));
+        for seat in &mut instance.members {
+            let shown = Instance::bomb_for_newcomer(&play, &mut seat.member);
+            let mut frames = FrameReader::default();
+            frames.push(&shown);
+            let offered = std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap())
+                .find(|message| message.opcode == 529).unwrap();
+            assert_eq!(offered.body[0], 1, "a newcomer may watch the planted bomb too");
+        }
+        instance.bomb = Some(play);
+
+        let fall = |instance: &mut Instance, index: usize| {
+            let gameplay = instance.members[index].member.gameplay.as_mut().unwrap();
+            gameplay.player.health = 0.;
+            gameplay.died_at = Some(0);
+        };
+        let request = |target: Id| {
+            let mut w = Writer::default();
+            w.raw_id(target);
+            w.int(1);
+            w.into_bytes()
+        };
+        let terminal = request(Bomb::terminal_prop(0));
+        instance.spectate(0, &terminal);
+        assert_eq!(instance.members[0].member.spectating, None, "the living do not watch");
+        fall(&mut instance, 0);
+        instance.spectate(0, &terminal);
+        assert_eq!(instance.members[0].member.spectating, None, "a teammate is still standing");
+        fall(&mut instance, 1);
+        instance.spectate(0, &request(Bomb::terminal_prop(1)));
+        assert_eq!(instance.members[0].member.spectating, None, "nothing is planted there");
+        instance.spectate(0, &terminal);
+        assert_eq!(instance.members[0].member.spectating, Some(Watch::Bomb));
+        instance.sync_spectators();
+        assert_eq!(instance.members[0].member.spectating, Some(Watch::Bomb), "it stays in view");
+        instance.bomb.as_mut().unwrap().bomb.start_round(team::Team::Bravo);
+        instance.sync_spectators();
+        assert_eq!(instance.members[0].member.spectating, None, "the next round has no planted bomb");
+    }
+
     /// A wall from x = 5 to 6 between z = -10 and 10, `height` metres high above the floor at y = 0.
     fn wall(height: f32) -> Collision {
         let solid = super::super::collision::Blocks { sight: true, shots: true };

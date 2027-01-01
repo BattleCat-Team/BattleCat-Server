@@ -103,6 +103,7 @@
     "nextSpectatorTarget": 225,
     "spectatorCamera": 396,
     "spectatorView": 397,
+    "registeredSpectatorTargets": 529,
     "throwConfirmation": 547,
     "skillStart": 40,
     "skillStop": 37,
