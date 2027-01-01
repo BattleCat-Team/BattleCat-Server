@@ -416,7 +416,8 @@
       "gameServerLobby",
       "gameServerLobbyLooping",
       "spiderbotv2",
-      "prestigeSystem"
+      "prestigeSystem",
+      "spectatorFirstPersonCamera"
     ],
     "menuSwitches": [
       "homeScreenTakeoverTexture",

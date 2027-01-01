@@ -404,14 +404,30 @@ impl Bomb {
         Id { low: FIRST_TERMINAL | site as u64, ..LOCAL_PLAYER }
     }
 
-    /// The interaction event of a client (S3 257: agent, prop, component, state, a byte, progress, a sequence number,
+    /// The interaction event of a client (S3 257: agent, prop, a byte, state, component byte, progress, a sequence number,
     /// six flags, a label): the terminal and whether the player starts holding (state 0) or lets go (2, then 1).
     pub fn read_interaction(body: &[u8]) -> anyhow::Result<(Id, bool)> {
         let mut r = Reader::new(body);
         anyhow::ensure!(r.raw_id()? == LOCAL_PLAYER, "an interaction of another soldier");
         let prop = r.raw_id()?;
-        r.int()?;
+        r.byte()?;
         Ok((prop, r.int()? == 0))
+    }
+
+    /// Another soldier starts or stops holding a terminal's interaction (S3 257, agent handler `1159b80`): the
+    /// receiver's client gives the terminal's component this user and plays the hold on the soldier. The tail is a
+    /// player's own, recorded at terminal A.
+    pub fn interaction(build: &Build, agent: Id, site: usize, defusing: bool, working: bool, ids: &IdTable) -> Vec<u8> {
+        let Some(opcode) = build.events.interaction else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        w.id(agent);
+        w.id(Self::terminal_prop(site));
+        w.byte(0);
+        w.int(if working { 0 } else { 2 });
+        w.byte(if defusing { DEFUSE } else { PLANT });
+        w.float(if working { 1.0 } else { 0.0 });
+        w.raw(&[1, 3, 0, 0, 1, 1, 0]);
+        w.into_message(opcode)
     }
 
     /// The site of a terminal prop a client names.
@@ -693,6 +709,23 @@ mod tests {
         assert_eq!(Bomb::read_interaction(&end).unwrap(), (Bomb::terminal_prop(0), false));
         assert_eq!(bomb().site_of(Bomb::terminal_prop(1)), Some(1));
         assert_eq!(bomb().site_of(LOCAL_PLAYER), None);
+    }
+
+    #[test]
+    fn a_shown_hold_has_the_form_of_a_players_own() {
+        let build = season3();
+        let agent = Id { low: 0x77, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default();
+        ids.add(&[agent, Bomb::terminal_prop(0)]);
+        let body = |defusing, working| {
+            let frames = Bomb::interaction(build, agent, 0, defusing, working, &ids);
+            crate::wire::hex::encode(&frames)
+        };
+        // Agent and terminal as table indices, then what a player's client sends at terminal A: plant, then defusal.
+        assert!(body(false, true).ends_with("0000000000803f01030000010100"), "{}", body(false, true));
+        assert!(body(false, false).ends_with("0004000000000001030000010100"), "{}", body(false, false));
+        assert!(body(true, true).ends_with("0000010000803f01030000010100"), "{}", body(true, true));
+        assert!(body(true, false).ends_with("0004010000000001030000010100"), "{}", body(true, false));
     }
 
     #[test]

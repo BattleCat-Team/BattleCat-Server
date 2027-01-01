@@ -1,8 +1,10 @@
 //! The camera a player who is out for the round has on their living teammates (`RClient_GroupSpectator*`).
 //!
 //! The client lists its targets itself from the match roster and asks to watch one (S3 339: target, request number).
-//! It follows the target once the server repeats the request. While it looks through the target's eyes it says so
-//! (397: target, on), and the target's client then streams its camera (396: direction, field of view) for it.
+//! It follows the target once the server repeats the request. With the world's feature switch
+//! `spectatorFirstPersonCamera` it looks through the eyes of a soldier by itself, bots included; without it the camera
+//! hangs behind them. It reports the view (397: target, on), and the target's client then streams its camera (396:
+//! direction, field of view), which only the camera behind a soldier uses.
 use crate::{build::Build, wire::{Id, IdTable, Reader, Writer}};
 
 /// What a player watches.

@@ -496,8 +496,8 @@ pub struct Roam {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Task {
     pub spot: [f32; 3],
-    /// The bot is at work there and stays.
-    pub busy: bool,
+    /// What the bot is at work on there: it stays and faces it.
+    pub work: Option<[f32; 3]>,
 }
 
 /// A point soldiers must stand at. Its bots spread over it instead of meeting in its middle.
@@ -835,6 +835,8 @@ pub struct Brain {
     navigation_sequence: u32,
     /// The heading held while a mantle lasts.
     facing: Option<f32>,
+    /// What its task has it work on.
+    work: Option<[f32; 3]>,
     routed_at: u64,
     decided_at: u64,
     /// Where the bot last got on by a metre, and when, or when it last tried another way.
@@ -956,7 +958,7 @@ impl Brain {
         Self { place: None, last_record: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, origin: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
-            blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
+            blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, work: None, routed_at: 0, decided_at: 0,
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
             moved_at: 0, hindrance: None, stuck_reported: false,
             spotted: Default::default(), cloak_pings: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
@@ -1275,6 +1277,8 @@ impl Brain {
         let desired = match self.target {
             // A mantling soldier faces the wall it climbs.
             _ if self.facing.is_some() => [self.facing.unwrap(), 0.],
+            // So does one at work, until it sees an enemy and lets go.
+            _ if self.work.is_some() && !self.threatened() => angles(above(self.position, EYE_HEIGHT), self.work.unwrap()),
             // A sprinting bot looks where it runs.
             Some(mut target) if !sprinting && (self.watch.is_none() || target.device || target.seen_at == self.decided_at) => {
                 if now >= target.error_until {
@@ -1472,7 +1476,7 @@ impl Brain {
         (self.hold, self.stand) = (None, None);
         roam.approaches.remove(&me.conn);
         let goal = navigation.snap(task.spot).unwrap_or(task.spot);
-        if task.busy || distance(floor_pos, goal) < 0.5 {
+        if task.work.is_some() || distance(floor_pos, goal) < 0.5 {
             self.path.clear();
             self.sprinting = false;
             return;
@@ -4473,6 +4477,26 @@ mod tests {
             }
         }
         assert!(slides > 0 && jumps > 0 && shots > 0, "strong bot should slide-cancel and jump while shooting: slides={slides} jumps={jumps} shots={shots}");
+    }
+
+    #[test]
+    fn a_bot_faces_what_it_works_on() {
+        let navigation = floor();
+        let mut roam = Roam::new(vec![[-30., 0., 0.], [30., 0., 0.]], Ledges::default());
+        let world = World { navigation: Some(&navigation), ..World::default() };
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 7);
+        let (spot, terminal) = ([0., 0., 0.], [-1.4, 1., 0.]);
+        let at = |now| Me { spawn: Spawn { position: spot, angle: 0. }, origin: [0.; 3], ..me(now) };
+        roam.set_objectives(vec![Objective { spot: terminal, held_by: None, captor: None, contested: false }]);
+        roam.set_tasks(vec![(at(0).conn, Task { spot, work: Some(terminal) })]);
+        for tick in 0..200u64 {
+            brain.think(&at(1000 + tick * 33), &world, &mut roam);
+            if tick >= 60 {
+                let off = angle_between(brain.heading, (-1f32).atan2(0.)).abs().to_degrees();
+                assert!(off < 10., "looks {off} degrees away from its work in tick {tick}");
+            }
+        }
+        assert!(flat_length(sub(brain.position, spot)) < 0.5, "a bot at work stays");
     }
 
     #[test]

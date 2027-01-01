@@ -11,6 +11,8 @@ const PLAYERS_FIRST: Duration = Duration::from_secs(12);
 const BOT_REACH: f32 = 1.3;
 /// How far from a terminal's middle a bot stands to work on it: clear of its body, corners included.
 const STAND_OFF: f32 = 1.4;
+/// How far above a terminal's base a bot looks while it works on it.
+const WORK_HEIGHT: f32 = 1.2;
 /// `ultimate_settings.juice` GameMode017 "Survival" charges Ultras this often.
 const SURVIVAL_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -169,6 +171,13 @@ impl Instance {
             let attacking = self.bomb.as_ref().is_some_and(|play| play.bomb.armed().is_none());
             let terminal = Bomb::terminal_prop;
             match change {
+                Change::HoldStarted { conn, site } => self.show_hold(conn, site, !attacking, true),
+                Change::HoldAbandoned { conn, site } => self.show_hold(conn, site, !attacking, false),
+                Change::Defused { conn, site } => self.show_hold(conn, site, true, false),
+                Change::Planted { conn, site } => self.show_hold(conn, site, false, false),
+                Change::Collected { .. } | Change::Dropped { .. } => {}
+            }
+            match change {
                 Change::Collected { conn } => {
                     self.bomb.as_mut().expect("a Bomb! match").lying_since = None;
                     self.send_bomb("detonator-removed", |bomb, member| bomb.hide_detonator(member.build, &member.ids));
@@ -215,6 +224,14 @@ impl Instance {
                 }
             }
         }
+    }
+
+    /// Shows the others that `conn` starts or stops working on a terminal; its own client plays that by itself.
+    fn show_hold(&mut self, conn: usize, site: usize, defusing: bool, working: bool) {
+        self.send_bomb("bomb-hold", |_, member| {
+            if member.conn() == conn { return Vec::new(); }
+            agent_in_view(member, conn).map_or_else(Vec::new, |agent| Bomb::interaction(member.build, agent, site, defusing, working, &member.ids))
+        });
     }
 
     fn reward_bomb(&mut self, conn: usize, kind: Kind) {
@@ -264,10 +281,12 @@ impl Instance {
     pub(super) fn end_bomb_round(&mut self) {
         let round = self.match_flow.as_ref().map_or(0, |flow| flow.round());
         let Some(play) = &mut self.bomb else { return };
+        let held = play.bomb.hold().map(|hold| (hold.conn, hold.site, play.bomb.armed().is_some()));
         let end = play.bomb.finish(None);
         let attackers = play.bomb.attacker();
         let pickups = play.bomb.clear_pickups();
         self.log.event("bomb-round-end", json!({"instance": self.id, "round": round, "end": format!("{end:?}"), "attackers": attackers}));
+        if let Some((conn, site, defusing)) = held { self.show_hold(conn, site, defusing, false); }
         self.send_bomb("bomb-round-end", |bomb, member| {
             let mut frames = bomb.sites(member.build, &member.ids);
             frames.extend(Bomb::hide_pickups(member.build, &pickups, &member.ids));
@@ -352,22 +371,26 @@ impl Instance {
             .min_by(|a, b| distance(a.2, spot).total_cmp(&distance(b.2, spot))).map(|&(conn, _, _)| conn);
         let mut tasks = Vec::new();
         let holding = bomb.hold();
+        let at_work = |conn: usize| holding.filter(|hold| hold.conn == conn).map(|hold| {
+            let [x, y, z] = bomb.terminal(hold.site);
+            [x, y + WORK_HEIGHT, z]
+        });
         let objectives = if let Some(site) = bomb.armed() {
             let left = self.match_flow.as_ref().map_or(0, |flow| flow.seconds_left(now));
             let worker = holding.map(|hold| hold.conn).or_else(|| nearest(attacker.opponent(), stand(site)));
             if let Some(conn) = worker.filter(|conn| bots.contains(conn))
                 && (holding.is_some() || u64::from(left) * 1000 >= bomb.rules().defuse_ms) {
-                tasks.push((conn, Task { spot: stand(site), busy: holding.is_some_and(|hold| hold.conn == conn) }));
+                tasks.push((conn, Task { spot: stand(site), work: at_work(conn) }));
             }
             vec![Objective { spot: bomb.terminal(site), held_by: Some(attacker), captor: None, contested: false }]
         } else {
             if let Some(at) = bomb.lying() {
                 let players = soldiers.iter().any(|&(conn, team, _)| team == attacker && !bots.contains(&conn));
                 let waited = play.lying_since.is_none_or(|since| now.saturating_duration_since(since) >= PLAYERS_FIRST);
-                if (!players || waited) && let Some(conn) = nearest(attacker, at) { tasks.push((conn, Task { spot: at, busy: false })); }
+                if (!players || waited) && let Some(conn) = nearest(attacker, at) { tasks.push((conn, Task { spot: at, work: None })); }
             }
             if let Some(conn) = bomb.carrier().filter(|conn| bots.contains(conn)) {
-                tasks.push((conn, Task { spot: stand(play.target), busy: holding.is_some_and(|hold| hold.conn == conn) }));
+                tasks.push((conn, Task { spot: stand(play.target), work: at_work(conn) }));
             }
             (0..2).map(|site| Objective { spot: bomb.terminal(site), held_by: Some(attacker.opponent()), captor: None, contested: false }).collect()
         };

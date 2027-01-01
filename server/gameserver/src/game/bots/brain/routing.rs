@@ -100,7 +100,9 @@ impl Brain {
 
     /// Does the bot's job, keeps it with its team and at its post; false when none of these decides where it goes.
     fn follow_orders(&mut self, me: &Me, world: &World, roam: &mut Roam, navigation: &Navigation, floor: [f32; 3]) -> bool {
-        if let Some(task) = roam.tasks.get(&me.conn).copied() && (task.busy || !self.threatened()) {
+        let task = roam.tasks.get(&me.conn).copied();
+        self.work = task.and_then(|task| task.work);
+        if let Some(task) = task && (task.work.is_some() || !self.threatened()) {
             self.do_task(me, roam, navigation, floor, task);
             return true;
         }
