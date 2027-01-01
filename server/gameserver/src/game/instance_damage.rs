@@ -72,7 +72,8 @@ fn count_kill(member: &mut Member, weapon: Id, hit: &PlayerHit, savior: bool, ob
         + if savior { Kind::Kill.savior().1 } else { 0 } + objective_score;
     member.stats.objective_score += objective_score;
     member.stats.score += score;
-    let weapon_xp = wxp.events.kill + if streak >= 2 { wxp.bonuses.kill_streak } else { 0 }
+    // The streak bonus grows with every kill, as the score's does.
+    let weapon_xp = wxp.events.kill + wxp.bonuses.kill_streak * (streak - 1).max(0) as u32
         + if savior { wxp.bonuses.savior } else { 0 } + objective_xp;
     (streak, score, weapon_xp)
 }

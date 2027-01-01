@@ -3370,7 +3370,7 @@ fn segment_enters_forbidden(zones: &[crate::build::SpawnZone], a: [f32; 3], b: [
     false
 }
 
-fn point_in_polygon_2d(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
+pub(in crate::game) fn point_in_polygon_2d(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
     let mut inside = false;
     let mut j = poly.len() - 1;
     for i in 0..poly.len() {

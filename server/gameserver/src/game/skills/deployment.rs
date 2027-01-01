@@ -78,7 +78,7 @@ impl Hover {
             let angle = yaw + corner as f32 * std::f32::consts::TAU / 3.;
             let along = |reach: f32| [anchor[0] + angle.sin() * reach, anchor[1], anchor[2] + angle.cos() * reach];
             let reach = collision.map_or(config.reach, |map| {
-                let open = map.obstacle(anchor, along(config.reach + config.padding))
+                let open = map.flight_obstacle(anchor, along(config.reach + config.padding))
                     .map_or(config.reach, |wall| super::ballistic::distance(anchor, wall) - config.padding);
                 map.clear_travel(anchor, along(open.max(0.)), clearance)
             });
@@ -92,7 +92,7 @@ impl Hover {
     /// Starts the next leg at `from`; a corner that walls hide from there is reached through the anchor.
     fn depart(&mut self, from: [f32; 3], at: u64, collision: Option<&crate::game::collision::Collision>) {
         let goal = self.corner(self.next).unwrap_or(self.anchor);
-        let blocked = from != self.anchor && collision.is_some_and(|map| map.obstacle(from, goal).is_some());
+        let blocked = from != self.anchor && collision.is_some_and(|map| map.flight_obstacle(from, goal).is_some());
         (self.from, self.to, self.leg_at) = (from, if blocked { self.anchor } else { goal }, at);
     }
 
@@ -596,7 +596,7 @@ impl Deployment {
         if self.prey.is_none() {
             // On lock-on the drone first pops straight up; under a low ceiling only to crouch eye level.
             let top = above(self.pos, config.pop_up_height);
-            let blocked = collision.is_some_and(|map| map.obstacle(above(self.pos, height), top).is_some());
+            let blocked = collision.is_some_and(|map| map.flight_obstacle(above(self.pos, height), top).is_some());
             self.pop_up = Some(if blocked { above(self.pos, config.pop_up_height - config.ceiling_drop) } else { top });
         }
         let (_, started) = *self.prey.get_or_insert((target, now));
@@ -612,7 +612,7 @@ impl Deployment {
         if distance < 0.001 || budget < 0.001 { return None; }
         let step = (budget / distance).min(1.);
         let direct = std::array::from_fn(|i| from[i] + delta[i] * step);
-        let clear = |to: [f32; 3]| collision.is_none_or(|map| map.obstacle(above(from, height), above(to, height)).is_none());
+        let clear = |to: [f32; 3]| collision.is_none_or(|map| map.flight_obstacle(above(from, height), above(to, height)).is_none());
         let to = if clear(direct) {
             direct
         } else {
@@ -657,7 +657,7 @@ impl Deployment {
             let origin = above(self.end.position, self.npc.spawn_height);
             let direction = [self.launch_yaw.sin(), 0., self.launch_yaw.cos()];
             let goal = std::array::from_fn(|i| origin[i] + direction[i] * config.distance);
-            let range = collision.and_then(|map| map.obstacle(origin, goal))
+            let range = collision.and_then(|map| map.flight_obstacle(origin, goal))
                 .map_or(config.distance, |at| (super::ballistic::distance(origin, at) - config.wall_padding).max(0.));
             let range = collision.map_or(range, |map| {
                 let end = std::array::from_fn(|i| origin[i] + direction[i] * range);

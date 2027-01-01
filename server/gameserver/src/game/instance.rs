@@ -564,11 +564,11 @@ fn shot_violation(collision: Option<&Collision>, shooter: &[[f32; 3]], origin: [
     let closest: [f32; 3] = std::array::from_fn(|axis| origin[axis] + segment[axis] * along.clamp(0., 1.));
     if distance(impact, closest) > RAY_TOLERANCE { return Some("off-ray"); }
     let collision = collision?;
-    if shooter.iter().all(|&at| collision.blocked_beyond_panes(above(at, BODY_HEIGHT), origin, Query::Shot)) { return Some("origin-behind-wall"); }
+    if shooter.iter().all(|&at| collision.blocked_beyond_panes(above(at, BODY_HEIGHT), origin, Query::Round)) { return Some("origin-behind-wall"); }
     let range = distance(origin, impact);
     let (start, end) = (ORIGIN_CLEARANCE / range.max(1e-6), (range - IMPACT_CLEARANCE) / range.max(1e-6));
     let along = |t: f32| -> [f32; 3] { std::array::from_fn(|axis| origin[axis] + (impact[axis] - origin[axis]) * t) };
-    (start < end && collision.blocked_beyond_panes(along(start), along(end), Query::Shot)).then_some("through-wall")
+    (start < end && collision.blocked_beyond_panes(along(start), along(end), Query::Round)).then_some("through-wall")
 }
 
 fn stopped_at_barrier(ray: &super::actions::ProjectileRay, entity: Id, barrier: &super::skills::Deployment, range: f32) -> bool {
@@ -2025,8 +2025,8 @@ impl Instance {
         }
     }
 
-    /// A member who helped kill a player another member killed: a Kill Assist counts as a kill in the Kill popup,
-    /// a Damage Assist has its own.
+    /// A member who helped kill a player another member killed: a Kill Assist counts as a kill ("Assist Counts as Kill")
+    /// in the popup, the statistics and for weapon XP; a Damage Assist has its own.
     fn credit_assist(&mut self, conn: usize, victim_conn: usize, kill_assist: bool) {
         let victim_is_bot = self.members.iter().any(|s| s.member.conn() == victim_conn && s.member.brain.is_some());
         let xp_factor = if victim_is_bot { self.instances.bot_xp_multiplier } else { 1.0 };
@@ -2036,10 +2036,16 @@ impl Instance {
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
         let kind = if kill_assist { score_feedback::Kind::Kill } else { score_feedback::Kind::DamageAssist };
         let assist_score = kind.score(member.build);
-        member.stats.assists += 1;
+        if kill_assist {
+            member.stats.kills += 1;
+            member.stats.player_kills += i32::from(!victim_is_bot);
+        } else {
+            member.stats.assists += 1;
+        }
         member.stats.score += assist_score;
         let assist_weapon = gameplay.player.inventory.equipped_item();
-        let assist_xp = super::progression::config().weapon_xp.events.damage_assist;
+        let events = &super::progression::config().weapon_xp.events;
+        let assist_xp = if kill_assist { events.kill } else { events.damage_assist };
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
             streak: 0, kill_assist, savior: false, objective: None };
@@ -6355,7 +6361,8 @@ mod tests {
         assert_eq!(instance.members[0].member.stats.player_kills, 1);
         assert_eq!(instance.scoreboard(), None, "this world runs no match");
         assert_eq!(instance.members[1].member.stats.assists, 1);
-        assert_eq!(instance.members[2].member.stats.assists, 1);
+        let kill_assister = &instance.members[2].member.stats;
+        assert_eq!((kill_assister.kills, kill_assister.player_kills, kill_assister.assists), (1, 1, 0), "a Kill Assist is a kill");
         assert_eq!(instance.members[0].member.stats.savior_kills, 1);
         assert_eq!(instance.members[0].member.stats.score, 150, "a Kill and its Savior bonus");
         let teammate = &mut instance.members[1].member;
@@ -9238,6 +9245,9 @@ mod tests {
         assert_eq!(total(member, Multikill), Some(2), "every kill after the first within a second");
         assert_eq!(total(member, Killstreak), Some(3), "the third kill of a life");
         assert_eq!(total(member, LastOneStanding), None, "only with one life per round");
+
+        // Three kills of 100; the streak adds 50 to the second and 100 to the third, as in the score. Weapon medals: 200.
+        assert_eq!(member.match_weapon_xp.get(&weapon), Some(&650));
 
         // First Blood 50, two Multi-Kills 100 and the streak 200.
         let xp = member.player.progression.xp;

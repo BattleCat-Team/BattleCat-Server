@@ -255,7 +255,7 @@ impl<'a> ShotCheck<'a> {
     /// How far a ray flies before the map, a hostile barrier or an Aegis dome stops it.
     fn free_range(&self, origin: [f32; 3], dir: [f32; 3]) -> f32 {
         let far = along(origin, dir, PASSTHROUGH_RANGE);
-        let wall = self.collision.as_ref().and_then(|collision| collision.impact(origin, far, Query::Shot)).map_or(PASSTHROUGH_RANGE, |at| distance(origin, at));
+        let wall = self.collision.as_ref().and_then(|collision| collision.impact(origin, far, Query::Round)).map_or(PASSTHROUGH_RANGE, |at| distance(origin, at));
         let barriers = self.hostile_barriers.iter().filter_map(|barrier| Some(barrier.hit_segment(origin, far)?.1));
         let domes = self.victims.iter().map(|&(_, victim, _)| self.player(victim))
             .filter(|player| player.abilities.equipped.and_then(|equipped| equipped.object()).is_some())

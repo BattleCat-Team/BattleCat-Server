@@ -2795,7 +2795,12 @@ mod tests {
         assert_ne!(game.player.abilities.deployment_refill.map(|(_, at)| at), Some(u64::MAX));
 
         let mut new = Gameplay::default();
+        new.player.enter_round(build, open, true, &mut table);
+        assert!(new.player.preselect_faction(build, &mut table, 0).is_empty(), "every faction is open");
         new.player.enter_round(build, restricted, true, &mut table);
+        assert!(count(&new.player.preselect_faction(build, &mut table, 0), build.events.agent_actions) > 0, "the client starts on a locked one");
+        assert_eq!(new.player.faction.unwrap().0, 7);
+        assert!(new.player.preselect_faction(build, &mut table, 0).is_empty(), "once");
         assert_eq!(new.player.round_loadout(None), Some(LoadoutId::Preset(pistols[0])));
         assert_eq!(new.player.round_loadout(Some(own)), Some(LoadoutId::Preset(pistols[0])), "before the first selection");
         new.player.phase = super::super::player::Phase::Playing;

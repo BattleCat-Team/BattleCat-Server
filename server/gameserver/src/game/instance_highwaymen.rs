@@ -145,12 +145,12 @@ impl Instance {
                 let player = &seat.member.gameplay.as_ref()?.player;
                 if !player.alive() || !player.ai_can_target(member.build, seat.member.server_clock()) { return None; }
                 // Match player-name visibility (`sees`: `SIGHT_POINTS` + `blocked_beyond_panes` + smoke)
-                // with crouched height scaling and a `Query::Shot` check so turrets don't shoot through solid glass/cover.
+                // with crouched height scaling and a `Query::Round` check so turrets don't shoot through solid glass, cover or spawn barriers.
                 let map = collision?;
                 let scale = if player.crouched { super::super::bots::CROUCHED_SCALE } else { 1. };
                 let impact = super::SIGHT_POINTS.into_iter().map(|height| above(player.position.position, height * scale))
                     .find(|&point| !map.blocked_beyond_panes(origin, point, Query::Sight)
-                        && !map.blocked_beyond_panes(origin, point, Query::Shot)
+                        && !map.blocked_beyond_panes(origin, point, Query::Round)
                         && !smoke_clouds.iter().any(|&(at, cloud)| cloud.hides(at, origin, point)))?;
                 let range = distance(origin, impact);
                 (range <= turret.range).then_some((index, impact, range))
@@ -179,7 +179,7 @@ impl Instance {
             self.members[owner].send(("turret-aim", frames), &self.log);
             let Some(deployment) = self.members[owner].member.gameplay.as_mut().and_then(|g| g.player.abilities.deployment.as_mut()) else { continue; };
             let Some(end) = ray.filter(|_| deployment.take_turret_shot(now)) else { continue; };
-            if collision.is_some_and(|map| map.blocked(origin, end, Query::Shot)) { continue; }
+            if collision.is_some_and(|map| map.blocked(origin, end, Query::Round)) { continue; }
             // A hostile Mag Barrier or Aegis dome stops the round before the soldier behind it.
             let defense = self.segment_defense_hit(team, Some(owner), origin, end);
             let soldier_hit = target.and_then(|(victim, impact, range)| {
@@ -222,7 +222,7 @@ impl Instance {
                 while flight.stepped < now && !flight.expired(flight.stepped) && !finished {
                     let from = flight.position;
                     let to = flight.advance(now);
-                    let wall = collision.and_then(|map| map.contact(from, to, Query::Shot));
+                    let wall = collision.and_then(|map| map.contact(from, to, Query::Round));
                     let mut end = wall.map_or(to, |(point, _)| point);
                     let defense = self.segment_defense_hit(team, None, from, end);
                     if let Some(hit) = defense {

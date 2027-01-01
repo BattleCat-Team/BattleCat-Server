@@ -6,7 +6,8 @@ use std::{
     sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
 };
 
-use crate::build::{Build, CheckpointDoor, MatchMap};
+use crate::build::{Build, CheckpointDoor, MatchMap, SpawnZone};
+use super::bots::point_in_polygon_2d;
 
 type Vec3 = [f32; 3];
 type MapKey = (&'static str, &'static str);
@@ -106,8 +107,8 @@ pub fn load(data: &Path) -> anyhow::Result<Vec<String>> {
 pub struct Openings {
     /// Escort checkpoints whose doors are open, counted from the first.
     pub checkpoints: usize,
-    /// Stages of spawn areas in use, counted from the opening ones: their doorways hold a barrier, which stops rounds
-    /// but not sight. 0 in modes without spawn barriers.
+    /// Stages of spawn areas in use, counted from the opening ones: one sees through their doorways and
+    /// shoots out of them, but not in ([`Query::Round`]). 0 in modes without spawn barriers.
     pub spawns: usize,
 }
 
@@ -173,19 +174,43 @@ fn stage_count(map: &MatchMap) -> usize {
     escort.max(loading.zone_control.as_ref().map_or(0, |zones| zones.phases.len()))
 }
 
-/// The doorways with spawn barriers by stage. Both modes place the same areas at the same stages.
+/// The doorways with spawn barriers by stage, each running from `a` to `b` with the spawn room on its left. Both modes
+/// place the same areas at the same stages.
 fn spawn_doorways(map: &MatchMap) -> Vec<Vec<CheckpointDoor>> {
     let mut stages = vec![Vec::new(); stage_count(map)];
-    let mut add = |stage: usize, doorways: &[CheckpointDoor]| for doorway in doorways {
-        if !stages[stage].contains(doorway) { stages[stage].push(doorway.clone()); }
+    let mut add = |stage: usize, doorways: &[CheckpointDoor], attackers: &[SpawnZone], defenders: &[SpawnZone]| for doorway in doorways {
+        let mut doorway = doorway.clone();
+        let zones: Vec<_> = attackers.iter().chain(defenders).collect();
+        if !room_on_left(&doorway, &zones) { std::mem::swap(&mut doorway.a, &mut doorway.b); }
+        if !stages[stage].contains(&doorway) { stages[stage].push(doorway); }
     };
     let Some(loading) = &map.loading else { return stages };
     if let Some(escort) = &loading.escort {
-        add(0, &escort.spawn_doorways);
-        for (index, checkpoint) in escort.checkpoints.iter().enumerate() { add(index + 1, &checkpoint.spawn_doorways); }
+        add(0, &escort.spawn_doorways, &escort.attacker_spawn_zones, &escort.defender_spawn_zones);
+        for (index, checkpoint) in escort.checkpoints.iter().enumerate() {
+            add(index + 1, &checkpoint.spawn_doorways, &checkpoint.attacker_spawn_zones, &checkpoint.defender_spawn_zones);
+        }
     }
-    for (index, phase) in loading.zone_control.iter().flat_map(|zones| &zones.phases).enumerate() { add(index, &phase.spawn_doorways); }
+    for (index, phase) in loading.zone_control.iter().flat_map(|zones| &zones.phases).enumerate() {
+        add(index, &phase.spawn_doorways, &phase.attacker_spawn_zones, &phase.defender_spawn_zones);
+    }
     stages
+}
+
+/// Whether the spawn room is on the left of a doorway: the side that reaches a spawn zone first, stepping away from
+/// its middle. Some zones end several metres behind their doorway.
+fn room_on_left(door: &CheckpointDoor, zones: &[&SpawnZone]) -> bool {
+    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
+    let length = dx.hypot(dz);
+    let inside = |offset: f32| {
+        let at = [(door.a[0] + door.b[0]) / 2. - dz / length * offset, (door.a[1] + door.b[1]) / 2. + dx / length * offset];
+        let height = door.floor + 1.;
+        zones.iter().any(|zone| (zone.floor - 0.5..zone.floor + zone.height).contains(&height) && point_in_polygon_2d(at, &zone.polygon))
+    };
+    (1..20).map(|step| step as f32 * 0.5).find_map(|offset| {
+        let (left, right) = (inside(offset), inside(-offset));
+        (left != right).then_some(left)
+    }).unwrap_or(true)
 }
 
 #[inline(always)]
@@ -369,6 +394,9 @@ struct Triangle {
 pub enum Query {
     Sight,
     Shot,
+    /// A weapon's round: a shot that leaves a spawn room in use through its doorways, shut as the bake has their doors,
+    /// but does not enter it.
+    Round,
 }
 
 #[derive(Clone)]
@@ -382,6 +410,9 @@ pub struct Collision {
 
 struct Shape {
     triangles: Vec<Triangle>,
+    /// The spawn doorways, facing their rooms, with the first stage that uses them: what stops [`Query::Round`]. The
+    /// bake has no door in many of them.
+    barriers: Vec<Triangle>,
     nodes: Vec<Node>,
 }
 
@@ -448,27 +479,48 @@ impl Collision {
             }
             for part in rest { add(part, kinds, door, 0); }
         }
+        let mut barriers: Vec<Triangle> = Vec::new();
+        for (stage, doors) in (1..).zip(doorways) {
+            for ([a, b, c], blocks) in doors.iter().flat_map(door_wall) {
+                let barrier = Triangle { a, ab: sub(b, a), ac: sub(c, a), blocks, door: 0, spawn: stage };
+                if !barriers.iter().any(|known| (known.a, known.ab, known.ac) == (barrier.a, barrier.ab, barrier.ac)) { barriers.push(barrier); }
+            }
+        }
         let mut triangles = list;
         let mut nodes = Vec::with_capacity(2 * triangles.len() / LEAF_SIZE + 1);
         if !triangles.is_empty() {
             let count = triangles.len();
             build(&mut triangles, 0, count, 0, &mut nodes);
         }
-        Self { shape: Arc::new(Shape { triangles, nodes }), opened: 0, spawns: 0 }
+        Self { shape: Arc::new(Shape { triangles, barriers, nodes }), opened: 0, spawns: 0 }
     }
 
     #[inline(always)]
     fn stops(&self, triangle: &Triangle, query: Query) -> bool {
+        let passable = || triangle.spawn > 0 && triangle.spawn <= self.spawns && triangle.door == 0;
         (triangle.door == 0 || triangle.door > self.opened)
             && match query {
                 // A spawn area's barrier is see-through; only a checkpoint door still shut in it stops sight.
-                Query::Sight => triangle.blocks.sight && (triangle.spawn == 0 || triangle.spawn > self.spawns || triangle.door > 0),
+                Query::Sight => triangle.blocks.sight && !passable(),
                 Query::Shot => triangle.blocks.shots,
+                Query::Round => triangle.blocks.shots && !passable(),
             }
+    }
+
+    /// Where along `from` -> `to` (0 to 1) a round meets the first spawn barrier that stops it, and that barrier: it
+    /// enters the spawn room, or the room is not in use yet.
+    fn barrier(&self, from: Vec3, to: Vec3, query: Query) -> Option<(f32, &Triangle)> {
+        if query != Query::Round || self.spawns == 0 { return None; }
+        let direction = sub(to, from);
+        self.shape.barriers.iter().filter_map(|barrier| {
+            let (fraction, leaves) = intersect_hit(barrier, from, direction)?;
+            (!leaves || barrier.spawn > self.spawns).then_some((fraction, barrier))
+        }).min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// Whether a surface of the query's kind lies strictly between `from` and `to`.
     pub fn blocked(&self, from: Vec3, to: Vec3, query: Query) -> bool {
+        if self.barrier(from, to, query).is_some() { return true; }
         if self.shape.nodes.is_empty() { return false; }
         let direction = sub(to, from);
         let inverse = direction.map(|d| 1. / d);
@@ -504,6 +556,7 @@ impl Collision {
     /// The bake keeps glass as solid cover, which clients see and shoot through (Skell Complex's windows are
     /// 6 cm slabs); sight and hit checks must agree with them, while thrown devices still bounce off glass.
     pub fn blocked_beyond_panes(&self, from: Vec3, to: Vec3, query: Query) -> bool {
+        if self.barrier(from, to, query).is_some() { return true; }
         if self.shape.nodes.is_empty() { return false; }
         let direction = sub(to, from);
         let length_sq = dot(direction, direction);
@@ -682,7 +735,8 @@ impl Collision {
 
     /// Locate the first blocking surface on a segment using the same material rules as sight and shots.
     pub fn impact(&self, from: Vec3, to: Vec3, query: Query) -> Option<Vec3> {
-        let t = self.nearest_hit_t(from, to, |triangle| self.stops(triangle, query))?;
+        let barrier = self.barrier(from, to, query).map(|(t, _)| t);
+        let t = self.nearest_hit_t(from, to, |triangle| self.stops(triangle, query)).into_iter().chain(barrier).min_by(f32::total_cmp)?;
         Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * t))
     }
 
@@ -693,6 +747,14 @@ impl Collision {
             (triangle.door == 0 || triangle.door > self.opened) && (triangle.blocks.sight || triangle.blocks.shots)
         })?;
         Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * t))
+    }
+
+    /// [`Self::obstacle`] for an armed drone, which does not enter a spawn room either.
+    pub fn flight_obstacle(&self, from: Vec3, to: Vec3) -> Option<Vec3> {
+        let barrier = self.barrier(from, to, Query::Round)
+            .map(|(t, _)| std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * t));
+        let length = |at: &Vec3| dot(sub(*at, from), sub(*at, from));
+        self.obstacle(from, to).into_iter().chain(barrier).min_by(|a, b| length(a).total_cmp(&length(b)))
     }
 
     /// Distances to the nearest surface (up to `reach`) along eight horizontal directions and straight up.
@@ -728,8 +790,14 @@ impl Collision {
         if self.shape.nodes.is_empty() { return None; }
         let direction = sub(to, from);
         let inverse = direction.map(|v| 1. / v);
-        let mut nearest = 1.;
-        let mut contact = None;
+        let at = |fraction: f32, surface: &Triangle| {
+            let normal = cross(surface.ab, surface.ac);
+            let length = dot(normal, normal).sqrt();
+            (std::array::from_fn(|i| from[i] + fraction * direction[i]), normal.map(|v| v / length))
+        };
+        let barrier = self.barrier(from, to, query);
+        let mut nearest = barrier.map_or(1., |(fraction, _)| fraction);
+        let mut contact = barrier.map(|(fraction, surface)| at(fraction, surface));
         let mut stack = [(0u32, 0f32); MAX_DEPTH + 2];
         let mut depth = 0usize;
         if let Some(t) = self.shape.nodes[0].bounds.enter_range(from, inverse, 0., 1.) {
@@ -747,9 +815,7 @@ impl Collision {
                     let Some((fraction, _)) = intersect_hit(triangle, from, direction) else { continue; };
                     if fraction >= nearest { continue; }
                     nearest = fraction;
-                    let normal = cross(triangle.ab, triangle.ac);
-                    let length = dot(normal, normal).sqrt();
-                    contact = Some((std::array::from_fn(|i| from[i] + fraction * direction[i]), normal.map(|v| v / length)));
+                    contact = Some(at(fraction, triangle));
                 }
                 continue;
             }
@@ -917,7 +983,7 @@ mod tests {
     #[test]
     #[ignore = "requires the installed data packs"]
     fn every_spawn_doorway_is_see_through_once_its_area_is_in_use() {
-        let _ = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        load_test_data();
         let build = crate::build::season3();
         let (mut doorways, mut walled) = (0, Vec::new());
         for map in &build.matchmaking.maps {
@@ -1010,6 +1076,66 @@ mod tests {
             assert!(!view(spawns).walled([0., 1., 0.], [4., 1., 0.]), "a soldier walks out of their spawn");
             assert!(view(spawns).walled([0., 1., -4.], [4., 1., -4.]));
         }
+    }
+
+    #[test]
+    fn rounds_leave_a_spawn_room_but_do_not_enter_it() {
+        // The room is on the doorway's left, at x < 2; the bake shuts it in one world and leaves it empty in the other.
+        let door = CheckpointDoor { a: [2., -1.], b: [2., 1.], floor: 0., height: 3. };
+        let (room, street) = ([0., 1., 0.2], [4., 1., 0.2]);
+        for world in [Collision::with_doorways(wall(2., SOLID), &[vec![door.clone()]]), Collision::with_doorways(wall(9., SOLID), &[vec![door]])] {
+            let view = |spawns: u8| Collision { shape: world.shape.clone(), opened: 0, spawns };
+            let used = view(1);
+            assert!(!used.blocked(room, street, Query::Round) && !used.blocked_beyond_panes(room, street, Query::Round));
+            assert!(used.contact(room, street, Query::Round).is_none());
+            assert!(used.blocked(street, room, Query::Round) && used.blocked_beyond_panes(street, room, Query::Round));
+            let (at, normal) = used.contact(street, room, Query::Round).expect("a blade bounces off it");
+            assert!((at[0] - 2.).abs() < 0.01 && normal[0].abs() > 0.99);
+            assert!(!used.blocked(street, room, Query::Sight) && !used.walled(street, room));
+            assert!(used.flight_obstacle(street, room).is_some_and(|[x, ..]| (x - 2.).abs() < 0.01), "nor does a drone fly in");
+        }
+    }
+
+    #[test]
+    fn a_spawn_room_not_in_use_yet_is_shut_both_ways() {
+        let door = CheckpointDoor { a: [2., -1.], b: [2., 1.], floor: 0., height: 3. };
+        let world = Collision::with_doorways(wall(9., SOLID), &[Vec::new(), vec![door]]);
+        let view = |spawns: u8| Collision { shape: world.shape.clone(), opened: 0, spawns };
+        for (from, to) in [([0., 1., 0.2], [4., 1., 0.2]), ([4., 1., 0.2], [0., 1., 0.2])] {
+            assert!(view(1).blocked(from, to, Query::Round));
+            assert!(!view(0).blocked(from, to, Query::Round), "modes without barriers");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the installed data packs"]
+    fn rounds_pass_every_spawn_doorway_outwards_only() {
+        load_test_data();
+        let build = crate::build::season3();
+        let maps: Vec<_> = build.matchmaking.maps.iter().filter(|map| spawn_doorways(map).iter().any(|doors| !doors.is_empty())).collect();
+        let open_doorways = |map: &'static MatchMap| -> Vec<String> {
+            let view = for_map(build, map, Openings { checkpoints: usize::MAX, spawns: usize::MAX }).unwrap();
+            spawn_doorways(map).iter().flatten().filter(|door| {
+                let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
+                let length = dx.hypot(dz);
+                let point = |part: f32, up: f32, side: f32| [door.a[0] + dx * part - dz * side / length, door.floor + door.height * up,
+                    door.a[1] + dz * part + dx * side / length];
+                // Off the seam between the barrier's two triangles. Props may stand in a way out.
+                let inward = [0.1, 0.5, 0.9].iter().all(|&part| [0.15, 0.4, 0.85].iter().all(|&up|
+                    view.blocked_beyond_panes(point(part, up, -0.9), point(part, up, 0.9), Query::Round)));
+                let outward = [0.1, 0.3, 0.5, 0.7, 0.9].iter().any(|&part| [0.4, 0.6].iter().any(|&up|
+                    !view.blocked_beyond_panes(point(part, up, 0.9), point(part, up, -0.9), Query::Round)));
+                !inward || !outward
+            }).map(|door| format!("{} {door:?}", map.key)).collect()
+        };
+        let mut open = Vec::new();
+        for maps in maps.chunks(4) {
+            std::thread::scope(|scope| {
+                let checks: Vec<_> = maps.iter().map(|&map| scope.spawn(move || open_doorways(map))).collect();
+                for check in checks { open.extend(check.join().unwrap()); }
+            });
+        }
+        assert!(maps.len() >= 10 && open.is_empty(), "{} maps, open: {open:#?}", maps.len());
     }
 
     const SOLID: Blocks = Blocks { sight: true, shots: true };
@@ -1133,7 +1259,7 @@ mod tests {
             ([p(&mut random), p(&mut random), p(&mut random)], SOLID)
         }).collect();
         let world = Collision::new(triangles.clone());
-        let shape = Shape { triangles: world.shape.triangles.clone(), nodes: vec![Node { bounds: world.shape.nodes[0].bounds, start: 0,
+        let shape = Shape { triangles: world.shape.triangles.clone(), barriers: Vec::new(), nodes: vec![Node { bounds: world.shape.nodes[0].bounds, start: 0,
             count: world.shape.triangles.len() as u32 }] };
         let flat = Collision { shape: Arc::new(shape), opened: 0, spawns: 0 };
         for _ in 0..500 {

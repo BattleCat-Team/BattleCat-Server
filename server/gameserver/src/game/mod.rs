@@ -630,7 +630,7 @@ impl Member {
 
     /// A round with these rules starts, or the player joins during it: what they may use, and what they hold of it.
     fn enter_round(&mut self, rules: &'static crate::build::RoundRules, attacks: bool) -> Vec<u8> {
-        let (build, bot) = (self.build, self.brain.is_some());
+        let (build, bot, now) = (self.build, self.brain.is_some(), self.server_clock());
         let player = &mut self.gameplay.as_mut().expect("a match member plays").player;
         if bot { player.offer_bot_loadout(build, rules, self.conn, &mut self.ids); }
         let first = !player.in_rounds();
@@ -640,6 +640,8 @@ impl Member {
         }
         if !bot {
             frames.extend(match_info::round_rules(build, rules, attacks, &mut self.ids));
+            let player = &mut self.gameplay.as_mut().expect("a match member plays").player;
+            frames.extend(player.preselect_faction(build, &mut self.ids, now));
             let last = self.player.selected_loadout;
             if let Some(loadout) = self.gameplay.as_mut().expect("a match member plays").player.round_loadout(last) {
                 frames.extend(loadout::select(build, loadout, &mut self.ids));

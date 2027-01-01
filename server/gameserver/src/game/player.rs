@@ -436,6 +436,17 @@ impl Player {
         self.default_character(other);
     }
 
+    /// Chooses a faction for a player who has none yet, where their side may not play all. The client's selection starts
+    /// on the Cleaners: with those locked it refuses to confirm, and keeps the player out of the match.
+    pub fn preselect_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
+        let (None, Some(&faction)) = (self.faction, self.round_factions.first()) else { return Vec::new() };
+        let Some(&ability) = content::get().faction(faction)
+            .and_then(|data| data.abilities.iter().find(|ability| build.ability_mechanics.contains(ability))) else { return Vec::new() };
+        self.faction = Some((faction, ability, 0));
+        self.default_character(faction);
+        self.apply_faction(build, ids, server_clock)
+    }
+
     pub fn in_rounds(&self) -> bool { self.round_rules.is_some() }
 
     /// The ability the player chose, and whether they already have it.

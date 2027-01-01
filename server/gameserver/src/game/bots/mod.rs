@@ -4,7 +4,7 @@
 
 mod brain;
 mod member;
-pub(super) use brain::cover_crossing;
+pub(super) use brain::{cover_crossing, point_in_polygon_2d};
 pub(super) use member::Scene;
 #[cfg(test)]
 pub(super) use member::held_weapon;
