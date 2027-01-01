@@ -1253,6 +1253,10 @@ impl Member {
         };
         let mut reply = Vec::new();
         self.ready = true;
+        // Before the owned items: on those the client works out by itself whether the player may start a Prestige
+        // track, unless it knows that they are on one (S3 `2268640`). A later sync then looks like a track's start
+        // (`1801690`), and that refresh crashes the game once the player has passed the track's first level.
+        reply.extend(progression::prestige_sync(self.build, &mut self.ids, &self.player.progression.prestige));
         if !self.player.owned.is_empty() {
             reply.extend(events::owned_store_items(self.build, &self.player.store_quantities(), &mut self.ids));
         }
@@ -1270,7 +1274,6 @@ impl Member {
         reply.extend(progression::challenge_catalog(self.build, &mut self.ids, &self.player.progression, &self.player.owned));
         reply.extend(progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
         reply.extend(progression::character_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
-        reply.extend(progression::prestige_sync(self.build, &mut self.ids, &self.player.progression.prestige));
         reply.extend(world_info::player_record(self.build, self.world.kind == WorldKind::Menu, self.player.rewards_track.is_some()));
         if self.world.kind == WorldKind::Menu
             && let Some(saved) = &self.player.progression.last_match_result
@@ -1682,6 +1685,32 @@ mod tests {
             assert_eq!(r.bytes(16).unwrap(), remote_player::profile_key(&profile).unwrap());
             assert_eq!(r.byte().unwrap(), 2, "the profile cache needs a Uplay identity");
             assert_eq!(r.string(36).unwrap(), profile);
+        }
+    }
+
+    #[test]
+    fn the_prestige_state_reaches_the_client_before_the_owned_items() {
+        use crate::wire::FrameReader;
+        for (build, kind) in crate::build::all().iter().flat_map(|build| [(build, WorldKind::Menu), (build, WorldKind::Practice)]) {
+            let Some(sync) = build.events.prestige_sync else { continue; };
+            let map = if kind == WorldKind::Menu { Id::NULL } else { crate::content::get().practice_zone.map };
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, world::LOCAL_PLAYER]);
+            let folder = std::env::temp_dir().join(format!("battlecat-prestige-order-{}-{}", std::process::id(), build.name));
+            let owned = Id::from_guid("EC7D1F47612FE3410002CDD8A76C1205").unwrap();
+            let mut player = PlayerData { owned: vec![owned], ..PlayerData::default() };
+            player.progression.prestige.is_prestiging = true;
+            player.progression.prestige_level = 2;
+            let mut game = Member::new(build, World { kind, map }, ids, Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+                EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), player, playlists::defaults(build));
+            let (_, frames) = game.on_player_ready(0).unwrap();
+            let mut reader = FrameReader::default();
+            reader.push(&frames);
+            let opcodes: Vec<u16> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap().opcode).collect();
+            let at = |opcode| opcodes.iter().position(|&sent| sent == opcode).unwrap();
+            assert!(at(sync) < at(build.events.owned_store_items));
+            assert_eq!(opcodes.iter().filter(|&&sent| sent == sync).count(), 1, "the state is sent once");
         }
     }
 
