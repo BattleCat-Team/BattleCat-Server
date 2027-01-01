@@ -414,7 +414,8 @@ pub(super) fn cooldown_deadline(seconds: u32) -> u32 {
     packed_utc(unix).saturating_add(seconds)
 }
 
-fn packed_utc(unix: u64) -> u32 {
+/// A date in the client's packed UTC clock.
+pub(super) fn packed_utc(unix: u64) -> u32 {
     let days = (unix / 86_400) as i64;
     let rem = unix % 86_400;
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).

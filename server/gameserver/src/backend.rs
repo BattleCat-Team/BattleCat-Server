@@ -121,6 +121,18 @@ pub struct PrestigeState {
     pub locked_vault_gear: Vec<Id>,
     #[serde(default)]
     pub permanent_unlocks: Vec<Id>,
+    /// The tracks the player started or finished, for their stats cards.
+    #[serde(default)]
+    pub history: Vec<PrestigeRun>,
+}
+
+/// When a player started and finished a Prestige track, in Unix seconds; 0 while unknown or still open.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeRun {
+    pub track: Id,
+    pub started_at: u64,
+    pub finished_at: u64,
 }
 
 impl PrestigeState {

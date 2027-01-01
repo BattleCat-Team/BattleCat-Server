@@ -15,6 +15,7 @@ pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
     if player.environment != Id::NULL { ids.push(player.environment); }
     if player.identity.is_some() { ids.push(super::match_roster::LITERAL_NAME); }
     if let Some(LoadoutId::Preset(preset)) = player.selected_loadout { ids.push(preset); }
+    ids.extend(player.prestige_history.iter().map(|run| run.track));
     ids
 }
 
@@ -54,7 +55,13 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     }
     w.empty(); // +384
     w.boolean(false); // +400
-    w.empties(3); // +408, +424, +440
+    w.empties(2); // +408, +424
+    // +440, read by `Prestige:GetPrestigeTrackHistoricalStats` (S3 `1101120`): track, start and finish, 0 for none.
+    w.uint(u32::try_from(player.prestige_history.len()).expect("Prestige tracks"));
+    for run in player.prestige_history {
+        w.id(run.track);
+        for date in [run.started_at, run.finished_at] { w.uint(if date == 0 { 0 } else { super::zone_control::packed_utc(date) }); }
+    }
     w.uint(0); // +456
     w.empty(); // +464 (25ce2e0)
     w.empty(); // +488 (25ce2e0)
@@ -345,6 +352,29 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&super::ids(build, world.map, &world.player(build)));
         ids
+    }
+
+    #[test]
+    fn prestige_history_reaches_the_client_with_unknown_dates_as_zero() {
+        use crate::backend::PrestigeRun;
+        let track = Id { low: 0x1122_3344_5566_7788, high: 0x99AA_BBCC_DDEE_FF00 };
+        let history = [PrestigeRun { track, started_at: 1_798_761_600, finished_at: 0 }];
+        for build in all() {
+            let world = world(WorldKind::Menu);
+            let player = LocalPlayer { prestige_history: &history, ..world.player(build) };
+            assert!(super::ids(build, world.map, &player).contains(&track));
+            let mut ids = table(build, &world);
+            ids.add(&[track]);
+            let mut expected = Writer::with_ids(&ids);
+            expected.uint(1);
+            expected.id(track);
+            expected.uint(crate::game::zone_control::packed_utc(1_798_761_600));
+            expected.uint(0);
+            let expected = expected.into_message(build.events.world_info);
+            let expected = Message::parse(&expected).unwrap().body.to_vec();
+            let packet = event(build, world.map, &player, true, &[], &ids);
+            assert!(packet.windows(expected.len()).any(|bytes| bytes == expected));
+        }
     }
 
     #[test]

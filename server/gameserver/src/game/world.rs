@@ -30,6 +30,8 @@ pub struct LocalPlayer<'a> {
     pub player_xp: i32,
     pub prestige_level: i32,
     pub prestige_xp: i32,
+    /// When the player started and finished their Prestige tracks.
+    pub prestige_history: &'a [crate::backend::PrestigeRun],
     /// The player joins a running match: the client keeps its loading screen until the spawn area is loaded, then
     /// opens the kit selection and reports when the player may spawn.
     pub joins_in_progress: bool,
@@ -80,6 +82,7 @@ impl World {
             player_xp: 0,
             prestige_level: 0,
             prestige_xp: 0,
+            prestige_history: &[],
             joins_in_progress: false,
             selected_loadout: None,
             custom_playlists: &[],
@@ -123,6 +126,7 @@ impl World {
             player_xp: profile.progression.xp.max(0),
             prestige_level: profile.progression.prestige_level.max(1),
             prestige_xp: profile.progression.prestige_xp.max(0),
+            prestige_history: &profile.progression.prestige.history,
             selected_loadout: profile.selected_loadout,
             rewards_track: profile.rewards_track.is_some(),
             ..player

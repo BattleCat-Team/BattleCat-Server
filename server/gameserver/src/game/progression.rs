@@ -1781,6 +1781,7 @@ mod tests {
             locked_track_gear: vec![acr],
             locked_vault_gear: vec![lvoa],
             permanent_unlocks: Vec::new(),
+            history: Vec::new(),
         };
         for build in crate::build::all() {
             let mut ids = IdTable::default();

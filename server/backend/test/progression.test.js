@@ -377,6 +377,10 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
     const started = prog.startPrestige(user.id, "main_1963");
     assert.equal(started.prestige.isPrestiging, true);
     assert.equal(started.prestige.canPrestige, false);
+    const [firstRun] = started.prestige.history;
+    assert.equal(firstRun.track, "7CDDB1A866C7B22E0002C4480B6BD2D4");
+    assert.ok(Math.abs(firstRun.startedAt - Date.now() / 1000) < 60);
+    assert.equal(firstRun.finishedAt, 0);
     assert.equal(started.prestige.lockedTrackGear.length, 26);
     assert.ok(started.prestige.lockedVaultGear.length > 0);
     assert.ok(!started.prestige.lockedTrackGear.includes(m4a1));
@@ -429,6 +433,9 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
     assert.equal(finish1.unlockedAllVault, true);
     assert.equal(finish1.trackCompleted, true);
     assert.equal(finish1.progression.prestige.isPrestiging, false);
+    assert.equal(finish1.progression.prestige.history.length, 1);
+    assert.equal(finish1.progression.prestige.history[0].startedAt, firstRun.startedAt);
+    assert.ok(finish1.progression.prestige.history[0].finishedAt >= firstRun.startedAt);
     assert.equal(finish1.progression.prestige.canPrestige, true);
     assert.equal(finish1.progression.prestige.tokens, 0, "unused Prestige Tokens expire on track completion");
 
@@ -439,6 +446,13 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
     const track2 = prog.startPrestige(user.id, "main_1963");
     assert.ok(track2.prestige.lockedTrackGear.includes(acr), "token unlock applies to the active track only");
     assert.equal(track2.prestige.tokens, 0);
+    assert.deepEqual(track2.prestige.history.map((run) => run.finishedAt > 0), [true, false]);
+
+    // A track started before the dates were kept still gets its finish.
+    store.savePrestigeState(user.id, JSON.stringify({ ...JSON.parse(store.prestigeState(user.id)), history: undefined }));
+    const [late] = prog.grantPrestigeXp(user.id, "9999999").progression.prestige.history;
+    assert.equal(late.startedAt, 0);
+    assert.ok(late.finishedAt > 0);
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });

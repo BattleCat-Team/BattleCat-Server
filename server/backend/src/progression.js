@@ -19,7 +19,7 @@ const PRESTIGE = DATA.prestige;
 const PRESTIGE_REQUIRED = new Set(PRESTIGE.requiredItems);
 const PRESTIGE_STARTING = new Set(PRESTIGE.startingItems);
 const NEWEST_BUILD = Object.keys(storeItems.STORE_ITEMS).at(-1);
-const NO_PRESTIGE = () => ({ isPrestiging: false, tokens: 0, lockedTrackGear: [], lockedVaultGear: [], permanentUnlocks: [] });
+const NO_PRESTIGE = () => ({ isPrestiging: false, tokens: 0, lockedTrackGear: [], lockedVaultGear: [], permanentUnlocks: [], history: [] });
 /// Owned non-starting weapons and gadgets outside RequiredItemsShared are locked in the Gun Vault during Prestige.
 const PRESTIGE_VAULT_CANDIDATES = Object.entries(AMMO.weapons)
   .filter(([uid, weapon]) =>
@@ -185,6 +185,15 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
     auth.savePrestigeState(profileId, JSON.stringify(state));
   }
 
+  /// Records when the player started or finished a track (Unix seconds), which the client shows on the track's stats
+  /// card. A track started before these dates were kept has no start.
+  function recordTrack(state, track, dates) {
+    state.history ??= [];
+    const entry = state.history.find((known) => known.track === track.uid);
+    if (entry) Object.assign(entry, dates);
+    else state.history.push({ track: track.uid, startedAt: 0, finishedAt: 0, ...dates });
+  }
+
   function ownsGearItem(profileId, appBuildId, itemUid, ownedStores, byItem) {
     const storeItem = byItem.get(itemUid);
     if (!storeItem) return true; // Native default weapon with no store item entry (M4A1, MP5A2, etc.)
@@ -267,6 +276,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       state.tokens = 0;
       state.lockedTrackGear = [];
       state.lockedVaultGear = [];
+      recordTrack(state, track, { finishedAt: Math.floor(Date.now() / 1000) });
     }
     savePrestigeState(profileId, state);
     return {
@@ -418,6 +428,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
         lockedTrackGear: pState.isPrestiging ? pState.lockedTrackGear : [],
         lockedVaultGear: pState.isPrestiging ? pState.lockedVaultGear : [],
         permanentUnlocks: pState.permanentUnlocks,
+        history: pState.history ?? [],
       },
       matchesPlayed: row.matches_played,
       wins: row.wins,
@@ -585,6 +596,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       state.tokens = 0;
       state.lockedTrackGear = lockedTrackGear;
       state.lockedVaultGear = lockedVaultGear;
+      recordTrack(state, track, { startedAt: Math.floor(Date.now() / 1000), finishedAt: 0 });
       row.prestige_level = level;
       savePrestigeState(id, state);
       auth.saveProgression(id, row);
