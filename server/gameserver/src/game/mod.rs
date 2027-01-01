@@ -53,6 +53,7 @@ mod zone_control;
 mod domination;
 mod occupy;
 mod bomb;
+mod spectating;
 mod hot_shot;
 mod power_ups;
 mod escort;
@@ -260,6 +261,10 @@ pub struct Member {
     faction_playtime_ms: HashMap<i32, u64>,
     /// This player's latest death record until they react to it.
     death_record: Option<Id>,
+    /// The teammate this player watches while out for the round, and whether through their eyes.
+    spectating: Option<spectating::Watch>,
+    /// The client streams its camera for teammates who watch through its eyes.
+    watched: bool,
     mvp_emoji: Option<(usize, Id)>,
     /// What this player's visibility sensor holds.
     sensor: Sensor,
@@ -331,7 +336,7 @@ impl Member {
             latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), relay_budget: plausibility::RelayBudget::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, leaving: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, spectating: None, watched: false, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             match_character_xp: HashMap::new(), booster_used_ms: [0; 2], last_booster_tick: None, match_medal_kills: HashMap::new(), action_medals: HashMap::new(), last_kill_at: None, match_badge_stats: HashMap::new(), badges: badges::Badges::default(),
             legacy_progress_dirty: false, sent_legacy_progress: HashMap::new(),
             sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,

@@ -32,6 +32,8 @@ const PLACEMENT_RENEWAL: std::time::Duration = std::time::Duration::from_secs(1)
 mod instance_power_ups;
 #[path = "instance_bomb.rs"]
 mod bomb;
+#[path = "instance_spectators.rs"]
+mod spectators;
 #[path = "instance_tick.rs"]
 mod tick;
 #[path = "instance_input.rs"]
@@ -812,20 +814,23 @@ impl Instance {
             let respawn_restricted = seat.member.match_plan().filter(|plan| plan.rules.one_life())
                 .map(|_| gameplay.is_some_and(|gameplay| gameplay.dead() || gameplay.waiting_for_round()));
             (seat.member.conn(), seat.slot, seat.member.admission.player.clone(), seat.member.team, seat.member.stats,
-                gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted, ping)
+                gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted,
+                respawn_restricted.map(|_| seat.member.spectatable()), ping)
         }).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
             if !member.ready || member.gameplay.is_none() { continue; }
             let entries = roster.iter()
-                .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted, ping)| super::match_roster::Entry {
+                .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted, spectatable, ping)| super::match_roster::Entry {
                     entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
                     profile: player.profile.clone(), name: player.name.clone(), team: *team, stats: *stats,
-                    equipment_needs_respawn: *equipment_needs_respawn, respawn_restricted: *respawn_restricted, ping: *ping,
+                    equipment_needs_respawn: *equipment_needs_respawn, respawn_restricted: *respawn_restricted,
+                    spectatable: spectatable.filter(|_| member.build.events.spectator_target.is_some()), ping: *ping,
                 }).collect();
             let frames = super::match_roster::sync(member.build, entries, &mut member.match_roster, resend, &mut member.ids);
             if !frames.is_empty() { seat.send(("match-roster", frames), &self.log); }
         }
+        self.sync_spectators();
     }
 
     /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight and

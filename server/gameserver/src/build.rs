@@ -239,6 +239,18 @@ pub struct Events {
     pub weapon_pickup: Option<u16>,
     /// A player starts or stops an interaction with a prop (S3 257), sent by the client.
     pub interaction: Option<u16>,
+    /// A player who is out for the round asks to watch a teammate; the server confirms with the same event (S3 339).
+    #[serde(default)]
+    pub spectator_target: Option<u16>,
+    /// Makes a spectator pick another target (S3 225).
+    #[serde(default)]
+    pub next_spectator_target: Option<u16>,
+    /// The camera of a player someone watches through their eyes, which that player's client streams (S3 396).
+    #[serde(default)]
+    pub spectator_camera: Option<u16>,
+    /// A spectator enters or leaves their target's view; to the target, whether to stream its camera (S3 397).
+    #[serde(default)]
+    pub spectator_view: Option<u16>,
     pub throw_confirmation: u16,
     /// Native skill-graph start, sent by the client for its predictions and by the server.
     pub skill_start: u16,

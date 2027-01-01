@@ -146,6 +146,12 @@ impl Instance {
             self.swap_weapon(index, body);
         } else if self.bomb.is_some() && Some(opcode) == events.interaction {
             self.bomb_interaction(index, body);
+        } else if Some(opcode) == events.spectator_target {
+            self.spectate(index, body);
+        } else if Some(opcode) == events.spectator_view {
+            self.spectate_view(index, body);
+        } else if Some(opcode) == events.spectator_camera {
+            self.share_spectator_camera(index, body);
         } else {
             return false;
         }
