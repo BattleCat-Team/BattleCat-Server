@@ -123,8 +123,8 @@ pub fn warm(build: &'static Build, map: &'static MatchMap) -> Option<tokio::task
     (!loaded).then(|| tokio::task::spawn_blocking(move || for_map(build, map, Openings::default())))
 }
 
-/// The map's collision with the doors `opened` names open. The bake keeps every checkpoint and spawn door closed,
-/// while clients open them.
+/// The map's collision with the doors `opened` names open. The bake keeps spawn doors closed, while clients open
+/// them, and checkpoint gates open, so a shut checkpoint door is a wall of ours.
 pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: impl Into<Openings>) -> Option<Collision> {
     let opened = opened.into();
     let key = (build.name.as_str(), map.key.as_str());
@@ -143,14 +143,11 @@ pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: impl Into<
             } else {
                 drop(cache);
                 let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-                let mut triangles = read_triangles(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()));
+                let triangles = read_triangles(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()));
                 let checkpoints = escort_checkpoints(map);
-                // Breakable walls close some doorways without any baked collision, so every door also stands as a wall.
-                triangles.extend(checkpoints.iter().flat_map(|checkpoint| &checkpoint.doors).flat_map(door_wall));
                 let stages = spawn_doorways(map);
                 let checkpoint_doors: Vec<_> = checkpoints.iter().map(|checkpoint| checkpoint.doors.clone()).collect();
-                let mut built = Collision::with_doorways_and_checkpoints(triangles, &stages, &checkpoint_doors);
-                built.mark_doors(checkpoints.iter().map(|checkpoint| &checkpoint.doors[..]));
+                let built = Collision::with_doorways_and_checkpoints(triangles, &stages, &checkpoint_doors);
                 let shape = built.shape;
                 CACHE.lock().expect("collision cache").touch(key, &shape);
                 shape
@@ -252,16 +249,6 @@ fn doorway_block(door: &CheckpointDoor) -> [(Vec3, f32); 6] {
 
 /// A checkpoint door's opening as half-spaces: the doorway span `[0, length]`, `1.4 m` to either side to match
 /// [`in_door`], and `[floor, floor + height]` vertically so the floor beneath and lintel above stay intact.
-fn checkpoint_door_block(door: &CheckpointDoor) -> [(Vec3, f32); 6] {
-    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
-    let length = dx.hypot(dz);
-    let (along, across) = ([dx / length, 0., dz / length], [-dz / length, 0., dx / length]);
-    let a = [door.a[0], 0., door.a[1]];
-    let back = |n: Vec3| n.map(|v| -v);
-    [(along, dot(along, a) + length), (back(along), -dot(along, a)), (across, dot(across, a) + 1.4), (back(across), 1.4 - dot(across, a)),
-        ([0., 1., 0.], door.floor + door.height), ([0., -1., 0.], -door.floor)]
-}
-
 /// Cuts a triangle along a block: the parts inside it and those outside.
 fn cut(triangle: [Vec3; 3], block: &[(Vec3, f32)]) -> (Vec<[Vec3; 3]>, Vec<[Vec3; 3]>) {
     let fan = |polygon: &[Vec3]| -> Vec<[Vec3; 3]> { (2..polygon.len()).map(|i| [polygon[0], polygon[i - 1], polygon[i]]).collect() };
@@ -288,17 +275,6 @@ fn cut(triangle: [Vec3; 3], block: &[(Vec3, f32)]) -> (Vec<[Vec3; 3]>, Vec<[Vec3
     (fan(&inside), outside)
 }
 
-/// Whether `point` lies in a door's block: up to 30 cm past its ends, 50 cm above its top, 1.2 m below its floor and
-/// 1.4 m to either side. Some doors are several panels deep, and their panels reach below the floor.
-fn in_door(door: &CheckpointDoor, point: Vec3) -> bool {
-    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
-    let length = dx.hypot(dz);
-    let (rx, rz) = (point[0] - door.a[0], point[2] - door.a[1]);
-    let along = (rx * dx + rz * dz) / length;
-    let across = (rz * dx - rx * dz) / length;
-    (-0.3..=length + 0.3).contains(&along) && across.abs() <= 1.4
-        && (door.floor - 1.2..=door.floor + door.height + 0.5).contains(&point[1])
-}
 #[inline(always)]
 fn dot(a: Vec3, b: Vec3) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 #[inline(always)]
@@ -427,9 +403,9 @@ impl Collision {
         Self::with_doorways_and_checkpoints(triangles, doorways, &[])
     }
 
-    /// Cuts upright surfaces along spawn-area `doorways` (tagged with `spawn`) and Escort checkpoint doors
-    /// (tagged with `door`) so large triangles spanning past a doorway's edges or lintel don't leave
-    /// unmarked blocking geometry inside the open doorway.
+    /// Stands a wall in each Escort checkpoint door (tagged with `door`), which goes once the checkpoint opens, and cuts
+    /// upright surfaces along spawn-area `doorways` (tagged with `spawn`), so large triangles spanning past a doorway's
+    /// edges or lintel don't leave unmarked blocking geometry inside the open doorway.
     fn with_doorways_and_checkpoints(
         triangles: impl IntoIterator<Item = ([Vec3; 3], Blocks)>,
         doorways: &[Vec<CheckpointDoor>],
@@ -444,48 +420,33 @@ impl Collision {
                 }
                 (stage, bounds, doorway_block(door))
             }).collect();
-        let cp_blocks: Vec<_> = checkpoints.iter().enumerate()
-            .flat_map(|(index, doors)| doors.iter().map(move |door| (u8::try_from(index + 1).expect("few checkpoints"), door)))
-            .map(|(door_id, door)| {
-                let mut bounds = Bounds::EMPTY;
-                for [x, z] in [door.a, door.b] {
-                    bounds.grow([x - 1.4, door.floor, z - 1.4]);
-                    bounds.grow([x + 1.4, door.floor + door.height, z + 1.4]);
-                }
-                (door_id, bounds, checkpoint_door_block(door))
-            }).collect();
         let mut list: Vec<Triangle> = Vec::new();
         let mut add = |[a, b, c]: [Vec3; 3], blocks: Blocks, door: u8, spawn: u8| {
             let triangle = Triangle { a, ab: sub(b, a), ac: sub(c, a), blocks, door, spawn };
             if cross(triangle.ab, triangle.ac) != [0.; 3] { list.push(triangle); }
         };
-        for (corners, kinds) in triangles {
+        let walls = checkpoints.iter().enumerate().flat_map(|(index, doors)| {
+            let door = u8::try_from(index + 1).expect("few checkpoints");
+            doors.iter().flat_map(door_wall).map(move |(corners, kinds)| (corners, kinds, door))
+        });
+        for (corners, kinds, door) in triangles.into_iter().map(|(corners, kinds)| (corners, kinds, 0)).chain(walls) {
             let mut bounds = Bounds::EMPTY;
             corners.iter().for_each(|&corner| bounds.grow(corner));
             let normal = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
             let near = |other: &Bounds| (0..3).all(|axis| bounds.min[axis] <= other.max[axis] && bounds.max[axis] >= other.min[axis]);
-            let mut rest = vec![(corners, 0u8)];
+            let mut rest = vec![corners];
             if normal[1].abs() <= 0.7 * dot(normal, normal).sqrt() {
-                for (door_id, _, block) in cp_blocks.iter().filter(|(_, other, _)| near(other)) {
-                    let mut next = Vec::new();
-                    for (triangle, prev_door) in rest {
-                        let (within, beyond) = cut(triangle, block);
-                        for part in within { next.push((part, *door_id)); }
-                        for part in beyond { next.push((part, prev_door)); }
-                    }
-                    rest = next;
-                }
                 for (stage, _, block) in blocks.iter().filter(|(_, other, _)| near(other)) {
                     let mut outside = Vec::new();
-                    for (triangle, door_id) in rest {
+                    for triangle in rest {
                         let (within, beyond) = cut(triangle, block);
-                        for part in within { add(part, kinds, door_id, *stage); }
-                        for part in beyond { outside.push((part, door_id)); }
+                        for part in within { add(part, kinds, door, *stage); }
+                        outside.extend(beyond);
                     }
                     rest = outside;
                 }
             }
-            for (part, door_id) in rest { add(part, kinds, door_id, 0); }
+            for part in rest { add(part, kinds, door, 0); }
         }
         let mut triangles = list;
         let mut nodes = Vec::with_capacity(2 * triangles.len() / LEAF_SIZE + 1);
@@ -494,24 +455,6 @@ impl Collision {
             build(&mut triangles, 0, count, 0, &mut nodes);
         }
         Self { shape: Arc::new(Shape { triangles, nodes }), opened: 0, spawns: 0 }
-    }
-
-    /// Tags the triangles inside each checkpoint's doors, by checkpoint. The floor beneath stays, and so does one above;
-    /// flat pieces in between belong to the door, such as the edges of a gate's braces.
-    fn mark_doors<'a>(&mut self, checkpoints: impl Iterator<Item = &'a [CheckpointDoor]>) {
-        let shape = Arc::get_mut(&mut self.shape).expect("doors are marked before the views share the tree");
-        for (index, doors) in checkpoints.enumerate() {
-            let door = u8::try_from(index + 1).expect("few checkpoints");
-            for triangle in &mut shape.triangles {
-                let normal = cross(triangle.ab, triangle.ac);
-                let flat = normal[1].abs() > 0.7 * dot(normal, normal).sqrt();
-                let corners = [triangle.a, add(triangle.a, triangle.ab), add(triangle.a, triangle.ac)];
-                if doors.iter().any(|doorway| corners.iter().all(|&corner| in_door(doorway, corner)
-                    && (!flat || (doorway.floor + 0.6..doorway.floor + doorway.height - 0.3).contains(&corner[1])))) {
-                    triangle.door = door;
-                }
-            }
-        }
     }
 
     #[inline(always)]
@@ -944,33 +887,30 @@ mod tests {
     }
 
     #[test]
+    fn an_opened_checkpoint_door_takes_only_its_own_wall() {
+        // A gate post stands inside the door's entry, which reaches past the gate itself.
+        let door = CheckpointDoor { a: [2., -5.], b: [2., 5.], floor: 0., height: 3. };
+        let post = [([[3., 0., 3.], [3., 3., 3.], [3., 0., 4.]], SOLID)];
+        let world = Collision::with_doorways_and_checkpoints(post, &[], &[vec![door]]);
+        let opened = Collision { shape: world.shape.clone(), opened: 1, spawns: 0 };
+        for query in [Query::Sight, Query::Shot] {
+            assert!(world.blocked([0., 1., 0.], [2.5, 1., 0.], query), "the shut door stands");
+            assert!(!opened.blocked([0., 1., 0.], [2.5, 1., 0.], query), "it goes once open");
+            assert!(opened.blocked([2.5, 0.5, 3.2], [3.5, 0.5, 3.2], query), "what the map holds beside it stays");
+        }
+    }
+
+    #[test]
     #[ignore = "requires the installed data packs"]
-    fn opened_checkpoint_doors_stop_nothing() {
+    fn an_opened_gate_keeps_the_map_around_it() {
         load_test_data();
         let build = crate::build::season3();
-        for map in &build.matchmaking.maps {
-            let Some(escort) = map.loading.as_ref().and_then(|loading| loading.escort.as_ref()) else { continue };
-            for (index, checkpoint) in escort.checkpoints.iter().enumerate() {
-                for door in &checkpoint.doors {
-                    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
-                    let length = dx.hypot(dz);
-                    // Across the door at `along` metres from `a`, 1.8 m to either side.
-                    let point = |along: f32, side: f32| [door.a[0] + (dx * along - dz * side) / length, door.floor + 1.2,
-                        door.a[1] + (dz * along + dx * side) / length];
-                    let blocked = |along: f32, opened: usize| {
-                        let view = for_map(build, map, opened).unwrap();
-                        [Query::Sight, Query::Shot].map(|query| view.blocked(point(along, -1.8), point(along, 1.8), query))
-                    };
-                    assert_eq!(blocked(length / 2., index), [true; 2], "{} checkpoint {index}'s closed doorway", map.key);
-                    assert_eq!(blocked(length / 2., index + 1), [false; 2], "{} checkpoint {index}'s opened doorway", map.key);
-                    // The walls beside the door stay, where no other door of the checkpoint stands.
-                    let other_door = |along: f32| checkpoint.doors.iter().filter(|&other| !std::ptr::eq(other, door))
-                        .any(|other| (-18..=18).any(|side| in_door(other, point(along, side as f32 / 10.))));
-                    for along in [-1.5, length + 1.5].into_iter().filter(|&along| !other_door(along)) {
-                        assert_eq!(blocked(along, index + 1), blocked(along, index), "{} checkpoint {index}: the wall beside its door", map.key);
-                    }
-                }
-            }
+        let map = build.matchmaking.maps.iter()
+            .find(|map| map.key == "times-square" && !escort_checkpoints(map).is_empty()).unwrap();
+        // A bot's shot through the fence beside the second gate.
+        let (from, to) = ([-482.02, 1.72, -503.02], [-499.13, 1.19, -466.61]);
+        for opened in 0..=2 {
+            assert!(for_map(build, map, opened).unwrap().blocked(from, to, Query::Shot), "{opened} checkpoints open");
         }
     }
 
@@ -1038,7 +978,7 @@ mod tests {
     #[test]
     #[ignore = "requires the installed data packs"]
     fn rounds_pass_a_checkpoint_door_once_it_opens_and_not_before() {
-        let _ = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        load_test_data();
         let mut wrong = Vec::new();
         for (map, index, passed) in payload_crossings() {
             let view = |checkpoints: usize| for_map(crate::build::season3(), map, checkpoints).unwrap();
@@ -1241,29 +1181,6 @@ mod tests {
         cache.touch_with_limit(kd, &d, 2);
         assert!(cache.is_loaded(ka), "active map must stay discoverable while held by a match");
         assert!(Arc::ptr_eq(&cache.get(ka).unwrap(), &a));
-    }
-
-    #[test]
-    fn large_triangles_spanning_a_checkpoint_door_are_cut_when_opened() {
-        let door = CheckpointDoor { a: [0., 0.], b: [10., 0.], floor: 1., height: 5.8 };
-        // A single tall wall spanning past the doorway horizontally and above its lintel (like Daytona's checkpoint doors).
-        let wall = [
-            ([[-2., -1., 0.], [12., -1., 0.], [12., 8., 0.]], SOLID),
-            ([[-2., -1., 0.], [12., 8., 0.], [-2., 8., 0.]], SOLID),
-        ];
-        let world = Collision::with_doorways_and_checkpoints(wall, &[], &[vec![door]]);
-        // Closed: blocked everywhere inside the doorway.
-        assert!(world.blocked([5., 3., -2.], [5., 3., 2.], Query::Shot));
-        // Opened: clear inside the doorway opening, while the walls beside and lintel above stay solid.
-        let opened = Collision { opened: 1, ..world.clone() };
-        for x in [1., 5., 9.] {
-            for y in [1.5, 4., 6.3] {
-                assert!(!opened.blocked([x, y, -2.], [x, y, 2.], Query::Shot), "open doorway at ({x}, {y})");
-            }
-        }
-        assert!(opened.blocked([-1., 3., -2.], [-1., 3., 2.], Query::Shot), "wall to the left");
-        assert!(opened.blocked([11., 3., -2.], [11., 3., 2.], Query::Shot), "wall to the right");
-        assert!(opened.blocked([5., 7.3, -2.], [5., 7.3, 2.], Query::Shot), "lintel above the doorway");
     }
 
 }
