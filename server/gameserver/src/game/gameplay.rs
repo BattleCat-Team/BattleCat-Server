@@ -514,7 +514,7 @@ impl Gameplay {
         frames.extend(self.destroyed_popup.tick(build, server_clock, ids));
         for popup in &mut self.objective_popups { frames.extend(popup.tick(build, server_clock, ids)); }
         if !player.alive() && player.abilities.equipped.is_some_and(|skill| skill.flame().is_some()) {
-            frames.extend(player.abilities.finish_ultimate(build, ids, server_clock, true, player.inventory.sequence()));
+            frames.extend(player.abilities.finish_ultimate(build, ids, server_clock, true, &mut player.inventory));
         }
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
             stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
@@ -662,8 +662,7 @@ impl Gameplay {
                 if player.inventory.is_c4_detonator(request.item) {
                     echoes.extend(player.abilities.detonate_c4(build, &mut player.inventory, ids, server_clock));
                 }
-                let sequence = player.inventory.sequence();
-                echoes.extend(player.abilities.on_equip(build, request.item, request.item_type, &mut player.inventory, ids, server_clock, sequence));
+                echoes.extend(player.abilities.on_equip(build, request.item, request.item_type, &mut player.inventory, ids, server_clock));
                 confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
             }
         }
@@ -1714,6 +1713,30 @@ mod tests {
         }
     }
 
+    /// The client refuses an ultimate whose weapon is empty, so every way one ends has to refill it.
+    #[test]
+    fn an_ended_ultimate_gets_its_ammunition_back() {
+        let build = season3();
+        let mut game = Gameplay::default();
+        let mut table = ids();
+        game.on_player_ready(build, &table, 0).unwrap();
+        game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap().unwrap();
+        let echelon = content::get().faction(4).unwrap();
+        let player = &mut game.player;
+        player.inventory.grant_skills(build, LOCAL_PLAYER, echelon.abilities[0], echelon.ultimate, &mut table);
+        let item = player.inventory.ammunition()[2].0;
+        let Some(content::Mechanic::EquippedTimed(timed)) = content::get().ability(echelon.ultimate).unwrap().mechanic else { panic!("Sonar Goggles") };
+        let full = super::super::inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, content::Ammo { clip: 10, reserve: 40 })], &table);
+        let refills = |frames: Vec<u8>| frames.windows(full.len()).any(|bytes| bytes == full);
+        let running = Id { low: 0x350, ..LOCAL_PLAYER };
+        super::super::events::announce(build, &mut table, &[running]);
+        let used = || Some(super::super::skills::EquippedSkill::accepted(item, running, timed, 0, Id::NULL));
+        player.abilities.equipped = used();
+        assert!(refills(player.abilities.finish_ultimate(build, &table, 10_000, false, &mut player.inventory)), "it ran out");
+        player.abilities.equipped = used();
+        assert!(refills(player.abilities.stop_ultimate(build, &mut player.inventory, &table)), "its user died");
+    }
+
     #[test]
     fn rapid_practice_reuse_cancels_rejected_predictions_and_accepts_ready_starts_without_an_input_tick() {
         let start = Message::parse(&fixture!("season2-aegis-skill-start")).unwrap();
@@ -1731,7 +1754,7 @@ mod tests {
             let reply = practice.player.on_skill_start(build, &request, &mut table, 100).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, stop]);
             assert_eq!(practice.player.abilities.equipped, active, "a rejected new prediction cannot replace the active graph");
-            practice.player.abilities.finish_ultimate(build, &table, 1000, true, 0);
+            practice.player.abilities.finish_ultimate(build, &table, 1000, true, &mut practice.player.inventory);
             request.instance.low += 1;
             let reply = practice.player.on_skill_start(build, &request, &mut table, 1999).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, stop]);

@@ -1322,6 +1322,7 @@ impl Abilities {
             self.ultimate_charge = self.ultimate_charge.max(skill.unspent_charge());
             frames.extend(self.remove_skill_object(skill, build, ids));
             frames.extend(self.stop_skill(skill, build, ids));
+            if skill.ability_cooldown().is_none() { frames.extend(inventory.refill_signature(build, LOCAL_PLAYER, ids)); }
         }
         if let Some(charge) = skill.filter(|skill| skill.ability_cooldown().is_none()).map(EquippedSkill::charge).or(refill.map(|refill| refill.charge)) {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER,
@@ -1413,7 +1414,7 @@ impl Abilities {
         let mut frames = crate::game::object_state::skill_object_health(build, object, health, ids);
         self.shown.push(Shown::SkillObjectHealth { instance, health });
         let destroyed = health <= 0.;
-        if destroyed { frames.extend(self.finish_ultimate(build, ids, now, false, inventory.sequence())); }
+        if destroyed { frames.extend(self.finish_ultimate(build, ids, now, false, inventory)); }
         Some((frames, destroyed))
     }
 
@@ -1459,7 +1460,7 @@ impl Abilities {
             if self.flash_shield.is_some() { frames.extend(self.end_flash_shield(build, inventory, ids, Some(now))); }
         }
         if self.equipped.is_some_and(|skill| ends_ultimates || skill.ability_cooldown().is_some()) {
-            frames.extend(self.finish_ultimate(build, ids, now, true, inventory.sequence()));
+            frames.extend(self.finish_ultimate(build, ids, now, true, inventory));
         }
         if self.ability_field.is_some() { frames.extend(self.end_ability_field(build, inventory, ids, now)); }
         frames.extend(self.end_status(build, ids, now));
@@ -1705,7 +1706,7 @@ impl Abilities {
 
     /// The client plays the dome's break effect on its weapon change. After a weapon change the
     /// object goes at once; after expiry it waits for the client's automatic weapon change.
-    pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64, weapon_changed: bool, sequence: u32) -> Vec<u8> {
+    pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64, weapon_changed: bool, inventory: &mut Inventory) -> Vec<u8> {
         self.firing = None;
         self.fire_credit = None;
         let skill = self.equipped.take().expect("active ultimate");
@@ -1714,7 +1715,7 @@ impl Abilities {
             self.deployment_refill = Some((skill.item, now + cooldown));
             // The server ends the graph, so its own cooldown never starts on the client.
             let mut frames = self.stop_skill(skill, build, ids);
-            frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, sequence, skill.equip_script(), cooldown as f32 / 1000., ids).unwrap_or_default());
+            frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), skill.equip_script(), cooldown as f32 / 1000., ids).unwrap_or_default());
             return frames;
         }
         self.ultimate_charge = skill.unspent_charge();
@@ -1727,6 +1728,8 @@ impl Abilities {
             self.object_removal = Some((skill, now + OBJECT_REMOVAL_DELAY_MS));
         }
         frames.extend(self.stop_skill(skill, build, ids));
+        // The client refuses an ultimate whose weapon is empty, so it cannot wait for the next use to be refilled.
+        frames.extend(inventory.refill_signature(build, LOCAL_PLAYER, ids));
         frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, self.ultimate_charge, ids));
         frames
     }
@@ -1797,7 +1800,7 @@ impl Abilities {
             frames.extend(status.start_graph(build, LOCAL_PLAYER, inventory.instance(), ids));
         }
         if self.equipped.is_some_and(|skill| skill.expired(server_clock)) {
-            frames.extend(self.finish_ultimate(build, ids, server_clock, false, inventory.sequence()));
+            frames.extend(self.finish_ultimate(build, ids, server_clock, false, inventory));
         } else if let Some(skill) = &mut self.equipped {
             if let Some(detection) = skill.take_detection(server_clock) {
                 self.pulses += 1;
@@ -1940,10 +1943,10 @@ impl Abilities {
         inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: i32::from(self.deployment_refill.is_none()), reserve: 0 })], ids)
     }
 
-    pub fn on_equip(&mut self, build: &Build, item: Id, item_type: Id, inventory: &mut Inventory, ids: &IdTable, now: u64, sequence: u32) -> Vec<u8> {
+    pub fn on_equip(&mut self, build: &Build, item: Id, item_type: Id, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
         let mut frames = self.remove_object(build, ids);
         if self.equipped.is_some_and(|skill| item != skill.item) {
-            frames.extend(self.finish_ultimate(build, ids, now, true, sequence));
+            frames.extend(self.finish_ultimate(build, ids, now, true, inventory));
         }
         if self.flash_shield.is_some_and(|shield| !shield.allows_equip(item_type)) {
             frames.extend(self.end_flash_shield(build, inventory, ids, Some(now)));
@@ -3055,10 +3058,10 @@ mod tests {
             assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
 
             // Equipping the modified 93R keeps Flash Shield running; swapping to primary tears it down.
-            assert!(abilities.on_equip(build, Id { low: 0x8100, high: 1 }, SIDEARM_ITEM, &mut inventory, &ids, 26_100, 1).is_empty());
+            assert!(abilities.on_equip(build, Id { low: 0x8100, high: 1 }, SIDEARM_ITEM, &mut inventory, &ids, 26_100).is_empty());
             assert!(abilities.flash_shield_active(26_100));
             let primary_id = inventory.ammunition().into_iter().map(|(id, _)| id).find(|&id| !inventory.is_skill_weapon(id)).unwrap();
-            let swapped = abilities.on_equip(build, primary_id, loadout.primary.item_type, &mut inventory, &ids, 26_200, 2);
+            let swapped = abilities.on_equip(build, primary_id, loadout.primary.item_type, &mut inventory, &ids, 26_200);
             assert!(opcodes(&swapped).contains(&build.events.skill_stop));
             assert!(!abilities.flash_shield_active(26_200));
             assert!(!inventory.has_sidearm());

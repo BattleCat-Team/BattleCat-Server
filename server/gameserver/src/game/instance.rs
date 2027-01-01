@@ -2670,9 +2670,8 @@ impl Instance {
         frames.extend(equipment);
         frames.extend(request.claim(member.build, &member.ids));
         let held = player.inventory.held_weapon().expect("swapped weapon");
-        let sequence = player.inventory.sequence();
         frames.extend(player.abilities.on_equip(member.build, held.item, held.item_type,
-            &mut player.inventory, &member.ids, clock, sequence));
+            &mut player.inventory, &member.ids, clock));
         self.log.event("weapon-swapped", json!({"instance": self.id, "conn": conn,
             "weapon": weapon.loadout.item_type.to_guid(), "pile": request.pile.to_guid()}));
         self.weapon_drops.remove(request.pile);
