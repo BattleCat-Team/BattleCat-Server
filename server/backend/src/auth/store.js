@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 15) throw new Error("The account database was created by a newer server version");
+    if (version > 16) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -240,6 +240,13 @@ export function openAccountStore(directory) {
           PRIMARY KEY (account_id, match_id)
         ) STRICT;
         PRAGMA user_version = 15;`);
+    }
+    if (version < 16) {
+      const cols = db.prepare("PRAGMA table_info(accounts)").all().map(c => c.name);
+      if (!cols.includes("chat_banned_until")) {
+        db.exec("ALTER TABLE accounts ADD COLUMN chat_banned_until INTEGER NOT NULL DEFAULT 0 CHECK (chat_banned_until >= 0);");
+      }
+      db.exec("PRAGMA user_version = 16;");
     }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
@@ -493,6 +500,9 @@ export function openAccountStore(directory) {
           return result.changes !== 0;
         });
       },
+      /// Until when (Unix seconds) the proxy drops the player's chat messages; 0 lifts the ban.
+      setChatBannedUntil: (accountId, until) =>
+        db.prepare("UPDATE accounts SET chat_banned_until = ? WHERE id = ?").run(until, accountId).changes !== 0,
       listEntities: (profileId, spaceId) => db.prepare(`SELECT * FROM profile_entities
         WHERE profile_id = ? AND space_id = ? ORDER BY updated_at, rowid`).all(profileId, spaceId),
       saveEntity({ profileId, spaceId, type, name, tags, obj }, now) {
@@ -548,7 +558,7 @@ export function openAccountStore(directory) {
       },
       playerFlags: accountId => db.prepare(`SELECT match_id, created_at, details FROM player_flags
         WHERE account_id = ? ORDER BY created_at DESC LIMIT 20`).all(accountId),
-      listAccounts: () => db.prepare(`SELECT a.id, a.username, a.kind, a.banned, a.central_banned, a.attachments_unlocked, l.discord_id,
+      listAccounts: () => db.prepare(`SELECT a.id, a.username, a.kind, a.banned, a.central_banned, a.chat_banned_until, a.attachments_unlocked, l.discord_id,
           (SELECT COUNT(*) FROM player_flags f WHERE f.account_id = a.id) AS flagged_matches,
           COALESCE((SELECT SUM(CAST(json_extract(f.details, '$.kills') AS INTEGER)) FROM player_flags f WHERE f.account_id = a.id), 0) AS flagged_kills,
           COALESCE((SELECT SUM(CAST(json_extract(f.details, '$.deaths') AS INTEGER)) FROM player_flags f WHERE f.account_id = a.id), 0) AS flagged_deaths,

@@ -26,6 +26,7 @@ const HELP = [
   "match-stop <match>: returns its players to the menu",
   "match-cancel <lobby>: ends a waiting lobby and cancels its players' searches",
   "matchmaking-lock [true|false]: pauses or resumes new matchmaking searches (cancels waiting lobbies)",
+  "chat-log <profile>: the player's chat messages of the last 48 hours, newest last",
   "menu <profile>: sends the player from their Practice world back to the menu",
   "menu-recover <profile>: re-assigns the menu after a stuck 0% menu load",
   "menu-party <gameSession> <profile>: returns the admitted party leader and their match teammates to the menu",
@@ -52,6 +53,7 @@ function createCommands({ state, settings, log }) {
       return {};
     }
     if (verb === "help" && !args.length) return HELP;
+    if (verb === "chat-log" && args.length === 1) return state.chatLog.read(args[0]);
     if (verb === "extensions" && !args.length) {
       return state.extensions ? state.extensions.snapshot() : { enabled: false, workers: [] };
     }

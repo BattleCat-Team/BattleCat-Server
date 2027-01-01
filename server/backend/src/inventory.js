@@ -198,7 +198,7 @@ export function createInventory(auth, config) {
       auth.useBoosters(account(profileId).id, participation, ...ms);
       return {};
     },
-    players: () => auth.listAccounts().map(({ id, username, kind, banned, central_banned, attachments_unlocked, discord_id, flagged_matches, flagged_kills, flagged_deaths, last_flagged_at }) => ({
+    players: () => auth.listAccounts().map(({ id, username, kind, banned, central_banned, chat_banned_until, attachments_unlocked, discord_id, flagged_matches, flagged_kills, flagged_deaths, last_flagged_at }) => ({
       id, name: username, kind, discordId: discord_id, flaggedMatches: flagged_matches,
       flaggedKills: flagged_kills ?? 0,
       flaggedDeaths: flagged_deaths ?? 0,
@@ -206,6 +206,7 @@ export function createInventory(auth, config) {
       banned: banned === 1 || central_banned === 1,
       localBanned: banned === 1,
       centralBanned: central_banned === 1,
+      chatBannedUntil: chat_banned_until > auth.now() ? chat_banned_until : 0,
       attachmentsUnlocked: attachments_unlocked === 1,
     })),
     /// Per category: the player's own items and the category's items across all builds.
@@ -243,6 +244,11 @@ export function createInventory(auth, config) {
     reset: (profileId) => auth.resetPlayer(account(profileId).id),
     remove: (profileId) => auth.deleteAccount(account(profileId).id),
     ban: (profileId, banned) => auth.setAccountBanned(account(profileId).id, banned),
+    chatBan(profileId, hoursText) {
+      if (!/^\d{1,5}$/u.test(hoursText)) throw new Error("hours must be a whole number; 0 bans until lifted");
+      return { chatBannedUntil: auth.chatBan(account(profileId).id, Number(hoursText)) };
+    },
+    chatUnban: (profileId) => auth.chatUnban(account(profileId).id),
     setAttachmentsUnlocked: (profileId, unlocked) => auth.setAttachmentsUnlocked(account(profileId).id, unlocked),
     revoke: (profileId, name) => auth.revokeItems(account(profileId).id, categoryStores(category(name))),
     /// What the game server needs at join: owned store UIDs, the equipped cosmetics and the

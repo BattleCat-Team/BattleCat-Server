@@ -4,6 +4,8 @@ const { Reader, packet, string, varint } = require("../wire.cjs");
 
 // The native GUID formatter omits the separator after the fourth group.
 const ROOM = /^system_(pvpAll|pvp[A-B]|qc[A-B])_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-?[0-9a-f]{12})$/iu;
+/// Chat bans from this moment on have no end (year 9999, `CHAT_BAN_FOREVER` of the backend).
+const FOREVER = 253402300799;
 const MAX_TEXT_BYTES = 255;
 const MAX_ATTACHMENTS = 10;
 
@@ -36,12 +38,18 @@ function message(name, session, text, display, extra, data) {
   ]));
 }
 
+function banNotice(until) {
+  return until >= FOREVER ? "You are banned from chat."
+    : `You are banned from chat until ${new Date(until * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC.`;
+}
+
 class Chat {
-  constructor({ issuedTokens, matches, clock = Date.now, logChat }) {
+  constructor({ issuedTokens, matches, clock = Date.now, logChat, bannedUntil = () => 0 }) {
     this.issuedTokens = issuedTokens;
     this.matches = matches;
     this.clock = clock;
     this.logChat = logChat;
+    this.bannedUntil = bannedUntil;
     this.rooms = new Map();
   }
 
@@ -125,6 +133,15 @@ class Chat {
     const now = this.clock();
     if (now < (channel.chatNextMessage ?? 0)) return { event: "chat-rate-limited", fields: {} };
     channel.chatNextMessage = now + 250;
+    const { profileId, nameOnPlatform } = session.claims;
+    const until = this.bannedUntil(profileId);
+    if (until) {
+      // Only the sender learns of the ban, as a line in their own chat.
+      const notice = banNotice(until);
+      channel.push(message(name, session, notice, notice, "", varint(0)));
+      this.logChat?.({ room: name, profile: profileId, player: nameOnPlatform, recipients: 0, text, blocked: true });
+      return { event: "chat-banned", fields: { profile: profileId, room: name } };
+    }
     const response = message(name, session, text, display, extra, data);
     let recipients = 0;
     for (const peer of [...(this.rooms.get(name) ?? [])]) {
@@ -135,8 +152,8 @@ class Chat {
       peer.push(response);
       recipients++;
     }
-    this.logChat?.({ room: name, profile: session.claims.profileId, player: display, recipients, text });
-    return { event: "chat-published", fields: { profile: session.claims.profileId, room: name, recipients, bytes: Buffer.byteLength(text) } };
+    this.logChat?.({ room: name, profile: profileId, player: nameOnPlatform, recipients, text });
+    return { event: "chat-published", fields: { profile: profileId, room: name, recipients, bytes: Buffer.byteLength(text) } };
   }
 }
 

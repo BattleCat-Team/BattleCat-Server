@@ -16,6 +16,7 @@ const HELP = [
   "reset <profile>: empties the player's inventory, equipped cosmetics, custom loadouts and progression",
   "delete <profile>: deletes the player with all their data; the name can sign in again as a new profile",
   "ban <profile> | unban <profile>: a banned player cannot sign in, and connected sessions end at their next check",
+  "chat-ban <profile> <hours> | chat-unban <profile>: drops the player's chat messages for that long, 0 until lifted; takes effect at once",
   "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics and custom loadouts, as the game server sends them",
   "equip <profile> <appBuildId> <slot> <item UID>: equips an owned cosmetic (slots: pose, playerCard, emojiPack, outfit.<character GUID>)",
   "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
@@ -169,6 +170,8 @@ export function createConsole({ address, auth, config, logger, partyService, que
     delete: (profile) => (inventory.remove(profile), {}),
     ban: (profile) => (inventory.ban(profile, true), {}),
     unban: (profile) => (inventory.ban(profile, false), {}),
+    "chat-ban": (profile, hours) => inventory.chatBan(profile, hours),
+    "chat-unban": (profile) => (inventory.chatUnban(profile), {}),
     player: async (profile, build) => {
       if (syncProgression()) {
         const snap = await federationClient.fetchPlayerSnapshot(profile, build);
@@ -314,7 +317,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     if (args.length !== command.length && !(optionalQuery.has(verb) && args.length === 0))
       throw new Error(`${verb} takes ${command.length} arguments; see help`);
     const result = command(...args);
-    if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban", "clear-flag", "clear-flags", "clear-flying-flags", "rewards-track-default"].includes(verb)) logger.info("console.changed", { command: verb, args });
+    if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban", "chat-ban", "chat-unban", "clear-flag", "clear-flags", "clear-flying-flags", "rewards-track-default"].includes(verb)) logger.info("console.changed", { command: verb, args });
     return result;
   }
 

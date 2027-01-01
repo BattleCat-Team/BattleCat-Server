@@ -113,6 +113,22 @@ test("a banned player is listed as banned until unbanned", (t) => {
   assert.throws(() => inventory.ban("nobody", true), /no player/u);
 });
 
+test("a chat ban runs for its hours or until lifted", (t) => {
+  const { auth, profile } = fixture(t);
+  const inventory = createInventory(auth, { unlocks: [] });
+  const until = () => inventory.players().find((player) => player.id === profile).chatBannedUntil;
+  assert.equal(until(), 0);
+  assert.deepEqual(inventory.chatBan(profile, "24"), { chatBannedUntil: auth.now() + 86400 });
+  assert.equal(until(), auth.now() + 86400);
+  inventory.chatUnban(profile);
+  assert.equal(until(), 0);
+  inventory.chatBan(profile, "0");
+  assert.equal(new Date(until() * 1000).getUTCFullYear(), 9999);
+  assert.equal(inventory.players().find((player) => player.id === profile).banned, false);
+  for (const hours of ["", "-1", "1.5", "day"]) assert.throws(() => inventory.chatBan(profile, hours), /whole number/u);
+  assert.throws(() => inventory.chatBan("nobody", "1"), /no player/u);
+});
+
 test("flagged matches stay with the player and count once each", (t) => {
   const { auth, profile } = fixture(t);
   const inventory = createInventory(auth, { unlocks: [] });

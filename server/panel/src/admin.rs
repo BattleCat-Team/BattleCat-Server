@@ -29,6 +29,8 @@ pub enum Purpose {
     Summary(String),
     /// The matches the anti-cheat flagged of one player.
     Flags(String),
+    /// One player's recent chat messages, from the proxy.
+    Chat(String),
     Inventory(String),
     Matches,
     Scoreboards,

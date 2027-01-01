@@ -488,7 +488,8 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_GAMESERVER_TRACE: settings.logging.gameServerTrace,
     XD_NETCODE_DEBUG: String(settings.logging.netcodeDebug),
     XD_MATCH_RECORDINGS_MB: String(settings.logging.matchRecordingsMB),
-    // Not among this start's logs, which are deleted by the number of starts and not by size.
+    // Neither is among this start's logs, which are deleted by the number of starts.
+    XD_CHAT_LOG_DIR: path.join(settings.logDirectory, "chat"),
     XD_MATCH_RECORDINGS_DIR: path.join(settings.logDirectory, "recordings"),
     LOG_FILE: path.join(logs, "backend.ndjson"),
   };

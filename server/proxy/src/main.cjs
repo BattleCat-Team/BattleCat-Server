@@ -20,12 +20,14 @@ const { refreshProfilePresence } = require("./services/profile-cache.cjs");
 
 let settings = loadSettings();
 const log = createLog(path.resolve(process.argv[2] || path.join(SERVER_DIRECTORY, "logs", "proxy")));
-const chatLog = createChatLog(log.directory);
+// Apart from this start's logs, so that its window spans restarts.
+const chatLog = createChatLog(process.env.XD_CHAT_LOG_DIR || log.directory);
 const authority = createGameAuthority(settings.authDirectory);
 // Session tokens outlive the login connection; services on later connections use them.
 const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
   profileChannels: new Set(), groupData: new Map() };
-state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches, logChat: chatLog });
+state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches, logChat: chatLog, bannedUntil: authority.chatBannedUntil });
+state.chatLog = chatLog;
 state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"), path.join(settings.authDirectory, "synced-playlists.ini"));
 state.hosting = {
   dedicated: settings.dedicated,

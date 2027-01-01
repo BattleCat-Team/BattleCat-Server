@@ -51,6 +51,7 @@ enum PlayerFilter {
     All,
     Online,
     Banned,
+    ChatBanned,
     Flagged,
 }
 
@@ -205,6 +206,8 @@ pub struct App {
     summary: Vec<Value>,
     /// The chosen player's flagged matches.
     flags: Vec<Value>,
+    /// The selected player's chat messages, as the proxy answered.
+    chat: Result<Value, String>,
     players_polled: Option<Instant>,
     player_search: String,
     player_recordings: crate::recordings::Recordings,
@@ -294,6 +297,7 @@ impl App {
             player: None,
             summary: Vec::new(),
             flags: Vec::new(),
+            chat: Ok(Value::Null),
             players_polled: None,
             player_search: String::new(),
             player_recordings: Default::default(),
@@ -515,6 +519,7 @@ impl App {
             if let Some(id) = &self.player {
                 self.admin.send_backend(Purpose::Summary(id.clone()), &format!("summary {id}"));
                 self.admin.send_backend(Purpose::Flags(id.clone()), &format!("flags {id}"));
+                self.admin.send_proxy(Purpose::Chat(id.clone()), &format!("chat-log {id}"));
             }
         }
         if self.page == Page::Players && let Some(id) = &self.player { self.player_recordings.poll(&self.admin, &format!("recordings {id}")); }
@@ -592,6 +597,7 @@ impl App {
                 Purpose::Flags(id) => if self.player.as_ref() == Some(&id) {
                     self.flags = answer.result.ok().and_then(|value| value.as_array().cloned()).unwrap_or_default();
                 },
+                Purpose::Chat(id) => if self.player.as_ref() == Some(&id) { self.chat = answer.result; },
                 Purpose::Summary(id) => {
                     if self.player.as_ref() == Some(&id) {
                         self.summary = answer.result.ok().and_then(|value| value.as_array().cloned()).unwrap_or_default();
@@ -1761,6 +1767,7 @@ impl App {
         self.player = Some(profile);
         self.summary.clear();
         self.flags.clear();
+        self.chat = Ok(Value::Null);
         self.players_polled = None;
         self.confirm_player = None;
     }
@@ -1795,6 +1802,7 @@ impl App {
         let total_players = players.len();
         let online_count = players.iter().filter(|p| p["id"].as_str().is_some_and(|id| online_world.contains_key(id))).count();
         let banned_count = players.iter().filter(|p| p["banned"].as_bool() == Some(true)).count();
+        let chat_banned_count = players.iter().filter(|player| chat_banned_until(player) > 0).count();
         let flagged = |player: &Value| player["flaggedMatches"].as_u64().unwrap_or(0) > 0 && player["banned"].as_bool() != Some(true);
         let flagged_count = players.iter().filter(|player| flagged(player)).count();
 
@@ -1810,6 +1818,7 @@ impl App {
             ui.selectable_value(&mut self.player_filter, PlayerFilter::All, format!("All ({total_players})"));
             ui.selectable_value(&mut self.player_filter, PlayerFilter::Online, format!("Online ({online_count})"));
             ui.selectable_value(&mut self.player_filter, PlayerFilter::Banned, format!("Banned ({banned_count})"));
+            ui.selectable_value(&mut self.player_filter, PlayerFilter::ChatBanned, format!("Chat banned ({chat_banned_count})"));
             ui.selectable_value(&mut self.player_filter, PlayerFilter::Flagged, format!("Flagged ({flagged_count})"))
                 .on_hover_text("Players with a match the anti-cheat flagged, and who are not banned.");
         });
@@ -1844,6 +1853,7 @@ impl App {
                 PlayerFilter::All => true,
                 PlayerFilter::Online => world.is_some(),
                 PlayerFilter::Banned => banned,
+                PlayerFilter::ChatBanned => chat_banned_until(p) > 0,
                 PlayerFilter::Flagged => flagged(p),
             };
             if !filter_ok { return None; }
@@ -1929,6 +1939,7 @@ impl App {
             let name = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
                 .and_then(|player| player["name"].as_str()).unwrap_or(&id).to_owned();
             let banned = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["banned"].as_bool() == Some(true));
+            let chat_banned = players.iter().find(|player| player["id"].as_str() == Some(id.as_str())).map_or(0, chat_banned_until);
             let discord = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
                 .and_then(|player| player["discordId"].as_str()).map(str::to_owned);
             let attachments_unlocked = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["attachmentsUnlocked"].as_bool() == Some(true));
@@ -1942,6 +1953,7 @@ impl App {
                         team_controls(ui, session.id, &name, self.states.get(&session.id), &mut game_commands);
                     });
                 }
+                card(ui, |ui| chat_card(ui, &id, &name, chat_banned, &self.chat, &mut commands));
                 card(ui, |ui| {
                     ui.strong(format!("Recorded matches of {name}"));
                     ui.add_space(4.0);
@@ -2920,6 +2932,66 @@ pub(crate) fn words(name: &str) -> String {
     text
 }
 
+/// When a player's chat ban ends, in Unix seconds; 0 without one. Older servers do not send it.
+fn chat_banned_until(player: &Value) -> u64 {
+    player["chatBannedUntil"].as_u64().unwrap_or(0)
+}
+
+/// What is left of a chat ban; one "until lifted" ends in the year 9999.
+fn chat_ban_left(seconds: u64) -> String {
+    match seconds {
+        0..3600 => format!("{} min left", seconds.div_ceil(60)),
+        3600..172_800 => format!("{} h left", seconds.div_ceil(3600)),
+        172_800..1_000_000_000 => format!("{} days left", seconds.div_ceil(86_400)),
+        _ => "until lifted".to_owned(),
+    }
+}
+
+/// A player's chat messages and their chat ban.
+fn chat_card(ui: &mut egui::Ui, id: &str, name: &str, banned_until: u64, chat: &Result<Value, String>, commands: &mut Vec<(String, String)>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("Chat of {name}"));
+        if banned_until > 0 {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after 1970").as_secs();
+            ui.colored_label(RED, format!("Banned from chat, {}", chat_ban_left(banned_until.saturating_sub(now))));
+            if ui.button("Lift chat ban").clicked() { commands.push((format!("chat-unban {id}"), format!("Lifted the chat ban of {name}"))); }
+        } else {
+            ui.label("Ban from chat for:");
+            for (label, hours) in [("1 hour", 1), ("24 hours", 24), ("7 days", 168), ("Until lifted", 0)] {
+                if ui.button(RichText::new(label).color(RED)).on_hover_text("Applies at once, in the current match too. They can still play and read chat.").clicked() {
+                    commands.push((format!("chat-ban {id} {hours}"), format!("Banned {name} from chat ({})", label.to_lowercase())));
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let chat = match chat {
+        Ok(chat) => chat,
+        Err(error) => { ui.colored_label(RED, format!("No chat log: {error}")); return; }
+    };
+    let Some(messages) = chat["messages"].as_array() else { ui.label(RichText::new("Loading...").weak()); return; };
+    if messages.is_empty() {
+        ui.label(RichText::new(format!("No messages in the last {} hours.", chat["hours"])).weak());
+        return;
+    }
+    egui::ScrollArea::both().id_salt("player_chat").max_height(240.0).auto_shrink([false, true]).stick_to_bottom(true).show(ui, |ui| {
+        egui::Grid::new("player chat").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+            for message in messages {
+                let text = |key: &str| message[key].as_str().unwrap_or("");
+                ui.label(RichText::new(text("utc").get(5..16).unwrap_or("").replace('T', " ")).weak())
+                    .on_hover_text(format!("UTC, match {}", text("match")));
+                ui.label(RichText::new(text("channel")).weak());
+                if message["blocked"].as_bool() == Some(true) {
+                    ui.colored_label(RED, format!("{}  [blocked]", text("text")));
+                } else {
+                    ui.label(text("text"));
+                }
+                ui.end_row();
+            }
+        });
+    });
+}
+
 fn duration(seconds: u64) -> String {
     format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
@@ -2982,6 +3054,13 @@ fn clock() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_chat_ban_shows_what_is_left_of_it() {
+        for (seconds, text) in [(30, "1 min left"), (3_601, "2 h left"), (604_800, "7 days left"), (252_000_000_000, "until lifted")] {
+            assert_eq!(super::chat_ban_left(seconds), text);
+        }
+    }
+
     #[test]
     fn players_are_found_by_name_discord_id_and_profile_id() {
         let player = serde_json::json!({"id": "1f9d2ccc", "name": "Cyber", "discordId": "1078532135490699300"});

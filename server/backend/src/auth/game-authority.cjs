@@ -85,6 +85,13 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
       return row ? JSON.parse(row.roster) : null;
     } catch { return null; }
   }
+  /// When the player's chat ban ends, in Unix seconds; 0 without one.
+  function chatBannedUntil(profile) {
+    try {
+      const until = ensureDb().prepare("SELECT chat_banned_until FROM accounts WHERE id = ?").get(profile)?.chat_banned_until ?? 0;
+      return until > now() ? until : 0;
+    } catch { return 0; }
+  }
   /// The skill rating to balance teams by.
   function rating(profile) {
     let row;
@@ -97,6 +104,7 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
   return {
     verify,
     rating,
+    chatBannedUntil,
     verifyAccess,
     allowsBuild,
     party: (id, build) => readParty(build, "(id = ? OR group_id = ?)", id, id),

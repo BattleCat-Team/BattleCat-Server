@@ -14,8 +14,10 @@ const publish = (name, text, extra = "") => Buffer.concat([string(name), string(
 
 function setup() {
   let now = 1000;
+  const banned = new Map();
   const issuedTokens = new Map(), matches = new Map(), chatLogs = [];
-  const chat = new Chat({ issuedTokens, matches, clock: () => now, logChat: entry => chatLogs.push(entry) });
+  const chat = new Chat({ issuedTokens, matches, clock: () => now, logChat: entry => chatLogs.push(entry),
+    bannedUntil: profile => banned.get(profile) ?? 0 });
   function player(id, team, matchId = match) {
     const token = "login-" + id;
     const claims = { userId: `00000000-0000-4000-8000-${id.padStart(12, "0")}`,
@@ -25,7 +27,7 @@ function setup() {
     matches.set(id, { expires: 100000, profile: claims.profileId, match: { id: matchId, team } });
     return { token, session, messages: [], push(message) { this.messages.push(message); } };
   }
-  return { chat, player, issuedTokens, matches, chatLogs, advance(ms) { now += ms; } };
+  return { chat, player, issuedTokens, matches, chatLogs, banned, advance(ms) { now += ms; } };
 }
 
 test("native chat publication reaches only subscribed teammates with the verified sender", () => {
@@ -86,11 +88,30 @@ test("delivered chat is logged with its text while denied and rate-limited sends
   chat.handle(2, publish(room("qcA"), "hello team"), a);
   chat.handle(2, publish(room("qcA"), "too fast"), a); // rate-limited
   chat.handle(2, publish(room("pvpB"), "unjoined"), a); // publication-denied
-  assert.deepEqual(chatLogs, [{ room: room("qcA"), profile: a.session.claims.profileId, player: "hello team", recipients: 2, text: "hello team" }]);
+  assert.deepEqual(chatLogs, [{ room: room("qcA"), profile: a.session.claims.profileId, player: "Player 1", recipients: 2, text: "hello team" }]);
   advance(250);
   chat.handle(2, publish(room("qcA"), "again"), a);
   assert.equal(chatLogs.length, 2);
   assert.equal(chatLogs[1].text, "again");
+});
+
+test("a chat ban drops a player's messages and tells only them", () => {
+  const { chat, player, chatLogs, banned, advance } = setup();
+  const a = player("1", 0), b = player("2", 0);
+  for (const peer of [a, b]) chat.handle(0, join(room("pvpAll"), peer.token), peer);
+  const { profileId } = a.session.claims;
+  banned.set(profileId, Date.parse("2027-01-02T12:30:00Z") / 1000);
+  assert.equal(chat.handle(2, publish(room("pvpAll"), "insult"), a).event, "chat-banned");
+  assert.equal(b.messages.length, 0);
+  assert.equal(a.messages.length, 1);
+  assert.match(a.messages[0].toString("latin1"), /banned from chat until 2027-01-02 12:30 UTC/u);
+  assert.ok(!a.messages[0].includes("insult"));
+  assert.deepEqual(chatLogs, [{ room: room("pvpAll"), profile: profileId, player: "Player 1", recipients: 0, text: "insult", blocked: true }]);
+  assert.equal(chat.handle(2, publish(room("pvpAll"), "again"), a).event, "chat-rate-limited");
+  assert.equal(chat.handle(2, publish(room("pvpAll"), "hello"), b).fields.recipients, 2, "a banned player still reads chat");
+  banned.delete(profileId);
+  advance(250);
+  assert.equal(chat.handle(2, publish(room("pvpAll"), "sorry"), a).fields.recipients, 2);
 });
 
 test("chat rejects malformed messages and bounds publication rate", () => {

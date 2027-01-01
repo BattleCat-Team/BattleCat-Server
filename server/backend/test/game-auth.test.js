@@ -168,6 +168,16 @@ test("logout invalidates existing native grants and already authenticated profil
   assert.throws(() => proxyProfile.handleProfile(1, Buffer.alloc(2), channel, grants));
 });
 
+test("the proxy sees a chat ban at once and until it ends", t => {
+  const f = fixture(t);
+  const { id } = f.auth.connect("Friend", "test").user;
+  assert.equal(f.authority.chatBannedUntil(id), 0);
+  const until = f.auth.chatBan(id, 1);
+  assert.equal(f.authority.chatBannedUntil(id), until);
+  f.advance(3601);
+  assert.equal(f.authority.chatBannedUntil(id), 0);
+});
+
 test("bans, expiry and access-mode changes invalidate native and SDK sessions", async t => {
   const f = fixture(t);
   const session = f.auth.connect("Friend", "test");

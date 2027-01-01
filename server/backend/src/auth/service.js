@@ -8,6 +8,8 @@ import buildPolicy from "../build-policy.cjs";
 import ubi from "../ubi.cjs";
 
 const GAME_PRESENCE_SECONDS = 90;
+/// A chat ban without an end: the last second of the year 9999, which dates can still show.
+const CHAT_BAN_FOREVER = 253402300799;
 
 export class AuthError extends Error {
   constructor(status, code, message, retryAfter) {
@@ -635,6 +637,14 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       if (typeof banned !== "boolean") throw new TypeError("The ban value must be a boolean");
       return store.setBanned(accountId, banned, now());
     },
+    /// Bans an account from chat for `hours`, or until lifted for 0.
+    chatBan(accountId, hours) {
+      const until = hours === 0 ? CHAT_BAN_FOREVER : now() + hours * 3600;
+      store.setChatBannedUntil(accountId, until);
+      return until;
+    },
+    chatUnban: (accountId) => store.setChatBannedUntil(accountId, 0),
+    now,
     listBannedProfiles: () => store.listBannedProfiles(),
     syncCentralBans: (bannedProfileIds) => store.syncCentralBans(bannedProfileIds, now()),
     hasAttachmentsUnlocked: (accountId) => store.findById(accountId)?.attachments_unlocked === 1,
