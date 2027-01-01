@@ -37,6 +37,7 @@ use serde_json::json;
 
 use crate::config::{Config, Local};
 use crate::eventlog::{BackgroundLog, DEDICATED_ROTATED_FILES, EventLog};
+use crate::keel::address_check::{AddressCheck, Mode};
 
 pub struct Server {
     pub config: Config,
@@ -68,10 +69,12 @@ impl Server {
         Arc::new(Self { instances, backend, proxy, config, matchmaking_key, log, sessions: Default::default(), started: Instant::now(), listeners })
     }
 
-    fn accept(self: &Arc<Self>, endpoint: quinn::Endpoint, build: &'static build::Build) {
+    fn accept(self: &Arc<Self>, endpoint: quinn::Endpoint, build: &'static build::Build, address_check: Mode) {
         let server = self.clone();
+        let mut check = AddressCheck::new(address_check);
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
+                let Some(incoming) = check.admit(incoming, &server.log) else { continue };
                 tokio::spawn(keel::serve_connection(incoming, build, server.clone()));
             }
         });
@@ -125,6 +128,7 @@ async fn main() -> anyhow::Result<()> {
         return game::instance::sim::audit_navigation(std::env::args().skip(2));
     }
     let (config, local) = (Config::read(&config::environment)?, Local::from_env()?);
+    let address_check = Mode::parse(config::environment("XD_ADDRESS_CHECK").as_deref())?;
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);
     let listeners = args.map(|arg| listener(&arg)).collect::<anyhow::Result<Vec<_>>>()?;
@@ -149,7 +153,7 @@ async fn main() -> anyhow::Result<()> {
         let endpoint = keel::server_endpoint(bind)?;
         server.log.event("listening", json!({"addr": bind.to_string(), "alpn": keel::ALPN, "build": build.name,
             "appBuildId": build.app_build_id, "protocolVersion": build.protocol_version}));
-        server.accept(endpoint.clone(), build);
+        server.accept(endpoint.clone(), build, address_check);
         endpoints.push(endpoint);
     }
     server.serve_admin();
