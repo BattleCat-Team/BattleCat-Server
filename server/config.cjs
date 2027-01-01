@@ -114,7 +114,10 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     throw new Error("BotXpMultiplier must be a number from 0.0 to 1.0");
   const collisionImprovements = flag("CollisionImprovements", "XD_COLLISION_IMPROVEMENTS", true);
   const lagCompensation = flag("LagCompensation", "XD_LAG_COMPENSATION", true);
+  const addressCheck = String(value("AddressCheck", "XD_ADDRESS_CHECK", "Auto")).toLowerCase();
+  if (!["off", "auto", "always"].includes(addressCheck)) throw new Error("AddressCheck must be 'Off', 'Auto' or 'Always'");
   const network = Object.freeze({
+    addressCheck,
     datagramMovement: flag("DatagramMovement", "XD_DATAGRAM_MOVEMENT", false),
     datagramInput: flag("DatagramInput", "XD_DATAGRAM_INPUT", false),
     compactFormat: flag("CompactFormat", "XD_COMPACT_FORMAT", false),
@@ -440,6 +443,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_MATCH_BOT_XP_MULTIPLIER: String(settings.botXpMultiplier),
     XD_COLLISION_IMPROVEMENTS: String(settings.collisionImprovements),
     XD_LAG_COMPENSATION: String(settings.lagCompensation),
+    XD_ADDRESS_CHECK: settings.network.addressCheck,
     XD_DATAGRAM_MOVEMENT: String(settings.network.datagramMovement),
     XD_DATAGRAM_INPUT: String(settings.network.datagramInput),
     XD_COMPACT_FORMAT: String(settings.network.compactFormat),

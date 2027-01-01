@@ -104,7 +104,8 @@ async fn serve(arguments: impl Iterator<Item = String>) -> anyhow::Result<()> {
     config.admin = std::env::var("BATTLECAT_P2P_ADMIN").ok();
     let world = crate::Server::new(config, None, MAX_WORLDS, Backend::linked(link.clone()), Proxy::linked(link.clone()), log.clone(),
         None, vec![(build, game_server)]);
-    world.accept(endpoint.clone(), build);
+    // Only this PC reaches this endpoint.
+    world.accept(endpoint.clone(), build, crate::keel::address_check::Mode::Off);
     world.serve_admin();
 
     let events = link.clone();

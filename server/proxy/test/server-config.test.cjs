@@ -75,11 +75,20 @@ test("matches are recorded only up to the disk space the host allows", t => {
 
 test("movement packets are off unless the host turns each part on", t => {
   assert.deepEqual({ ...loadServerConfig(directory(t, ""), {}).network },
-    { datagramMovement: false, datagramInput: false, compactFormat: false, positionRounding: false });
+    { addressCheck: "auto", datagramMovement: false, datagramInput: false, compactFormat: false, positionRounding: false });
   const root = directory(t, "[Network]\nDatagramMovement=true\nCompactFormat=true\n");
   assert.deepEqual({ ...loadServerConfig(root, { XD_DATAGRAM_INPUT: "1", XD_COMPACT_FORMAT: "false" }).network },
-    { datagramMovement: true, datagramInput: true, compactFormat: false, positionRounding: false });
+    { addressCheck: "auto", datagramMovement: true, datagramInput: true, compactFormat: false, positionRounding: false });
   assert.throws(() => loadServerConfig(root, { XD_POSITION_ROUNDING: "maybe" }));
+});
+
+test("the address check is automatic unless the host chooses", t => {
+  const root = directory(t, "[Network]\nAddressCheck=Always\n");
+  const settings = loadServerConfig(root, {});
+  assert.equal(settings.network.addressCheck, "always");
+  assert.equal(sessionEnvironment(path.join(settings.logDirectory, "session-1"), {}, settings).XD_ADDRESS_CHECK, "always");
+  assert.equal(loadServerConfig(root, { XD_ADDRESS_CHECK: "Off" }).network.addressCheck, "off");
+  assert.throws(() => loadServerConfig(root, { XD_ADDRESS_CHECK: "true" }));
 });
 
 test("match lobby lifetime comes from host settings and rejects invalid limits", t => {

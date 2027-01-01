@@ -105,6 +105,8 @@ impl WorkerOptions {
 
 pub async fn run(arguments: impl Iterator<Item = String>) -> anyhow::Result<()> {
     let options = WorkerOptions::parse(arguments)?;
+    // This machine's own setting, so that it can differ per node.
+    let address_check = crate::keel::address_check::Mode::parse(env_var("XD_ADDRESS_CHECK").as_deref())?;
     std::fs::create_dir_all(&options.log).with_context(|| format!("cannot create log directory {}", options.log.display()))?;
     let log = EventLog::open(&options.log)?;
 
@@ -196,7 +198,7 @@ pub async fn run(arguments: impl Iterator<Item = String>) -> anyhow::Result<()> 
             "build": build.name,
             "appBuildId": build.app_build_id,
         }));
-        server.accept(endpoint.clone(), build);
+        server.accept(endpoint.clone(), build, address_check);
         quic_endpoints.push(endpoint);
     }
     server.serve_admin();

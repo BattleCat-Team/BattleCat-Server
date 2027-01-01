@@ -2,6 +2,7 @@
 //! (see handshake), runtime streams 2..4 carry events. Game streams use plain Snowdrop
 //! frames without Keel's u16 framing.
 
+pub mod address_check;
 mod endpoint;
 pub mod handshake;
 mod streams;
@@ -26,6 +27,7 @@ const MAX_LOGGED_BYTES: usize = 16 * 1024;
 pub async fn serve_connection(incoming: quinn::Incoming, build: &'static Build, server: Arc<Server>) {
     let log = &server.log;
     let remote = incoming.remote_address().to_string();
+    let proven = incoming.remote_address_validated();
     let connection = match incoming.await {
         Ok(connection) => connection,
         Err(error) => {
@@ -39,7 +41,7 @@ pub async fn serve_connection(incoming: quinn::Incoming, build: &'static Build, 
         .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
         .and_then(|data| data.protocol)
         .map(|protocol| String::from_utf8_lossy(&protocol).into_owned());
-    log.event("connected", json!({"conn": id, "remote": remote, "alpn": alpn, "build": build.name,
+    log.event("connected", json!({"conn": id, "remote": remote, "alpn": alpn, "build": build.name, "addressChecked": proven,
         "maxDatagram": connection.max_datagram_size()}));
     // The session takes the datagrams once it uses them.
     let (datagrams, received) = tokio::sync::mpsc::channel(1024);
