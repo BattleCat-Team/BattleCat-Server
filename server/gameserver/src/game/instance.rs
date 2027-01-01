@@ -2396,6 +2396,16 @@ impl Instance {
         }
     }
 
+    /// Plays the capture sound of `team`'s objective to every player, each hearing their own side's.
+    fn play_capture_sound(&mut self, team: team::Team) {
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let frames = super::events::capture_sound(member.build, member.team == Some(team), &mut member.ids);
+            if !frames.is_empty() { seat.send(("capture-sound", frames), &self.log); }
+        }
+    }
+
     /// Advances capture progress from the living soldiers; captured zones score for the attackers.
     fn capture_zones(&mut self, now: Instant) {
         let Some(zones) = &mut self.zone_control else { return };
@@ -2435,6 +2445,7 @@ impl Instance {
         }
         if update.captured > 0 {
             self.log.event("zone-captured", json!({"instance": self.id, "zones": update.captured, "phase": phase}));
+            self.play_capture_sound(attacker);
             let flow = self.match_flow.as_mut().expect("a match world");
             let bonus = Duration::from_millis(flow.capture_bonus_ms()) * update.captured;
             if !bonus.is_zero() && !flow.attack_won() {
@@ -2462,6 +2473,7 @@ impl Instance {
         let holder = if update.captured.is_empty() { None } else { points.sole_owner() };
         for (label, team) in &update.captured {
             self.log.event("point-captured", json!({"instance": self.id, "label": label, "team": team}));
+            self.play_capture_sound(*team);
         }
         if update.score != [0, 0] {
             let flow = self.match_flow.as_mut().expect("a match world");

@@ -34,6 +34,20 @@ pub fn agent_audio(build: &Build, agent: Id, sound: Id, ids: &IdTable) -> Vec<u8
     w.into_message(opcode)
 }
 
+/// What a team hears when an objective is captured. `scr_pvp_ctrl2` ("Sound event") plays the first to the attackers and
+/// the second to the defenders; Domination's script leaves it out, and gets the same pair.
+const CAPTURED_BY_ALLIES: Id = Id { low: 0x45DB_F118_D486_A98D, high: 0xE556_1178_786D_2692 };
+const CAPTURED_BY_ENEMIES: Id = Id { low: 0x4E57_FE3C_9231_771E, high: 0xBCFC_2D9E_0710_42AC };
+
+/// The capture sound for the receiving player.
+pub fn capture_sound(build: &Build, by_allies: bool, ids: &mut IdTable) -> Vec<u8> {
+    if build.events.agent_audio.is_none() { return Vec::new(); }
+    let sound = if by_allies { CAPTURED_BY_ALLIES } else { CAPTURED_BY_ENEMIES };
+    let mut frames = announce(build, ids, &[Id::NULL, LOCAL_PLAYER, sound]);
+    frames.extend(agent_audio(build, LOCAL_PLAYER, sound, ids));
+    frames
+}
+
 /// Adds an enemy to the receiver's audible enemies, which its minimap draws, or removes them. The client keeps an
 /// enemy listed until it is told otherwise, and reads a listed agent unchecked: remove one before its entity.
 pub fn enemy_audible(build: &Build, enemy: Id, audible: bool, ids: &IdTable) -> Vec<u8> {
@@ -581,6 +595,19 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
         ids
+    }
+
+    #[test]
+    fn capture_sounds_differ_by_side() {
+        assert_eq!(CAPTURED_BY_ALLIES.to_guid(), "45DBF118D486A98DE5561178786D2692");
+        assert_eq!(CAPTURED_BY_ENEMIES.to_guid(), "4E57FE3C9231771EBCFC2D9E071042AC");
+        for build in crate::build::all() {
+            for (by_allies, sound) in [(true, CAPTURED_BY_ALLIES), (false, CAPTURED_BY_ENEMIES)] {
+                let mut ids = IdTable::default();
+                let frames = capture_sound(build, by_allies, &mut ids);
+                assert!(frames.ends_with(&agent_audio(build, LOCAL_PLAYER, sound, &ids)));
+            }
+        }
     }
 
     #[test]
