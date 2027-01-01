@@ -336,7 +336,9 @@ pub enum GrenadeEffect {
     /// Disrupts hostile players and damages hostile devices in the radius (`GrenadeDamageEMPFinal`, flat over
     /// the whole radius).
     #[serde(rename_all = "camelCase")]
-    Emp { radius: f32, disrupt_ms: u64, status_action: Id, status_script: Id, device_damage: f32 },
+    Emp { radius: f32, disrupt_ms: u64, status_action: Id, status_script: Id, device_damage: f32,
+        /// The impact graph waits here for the agents it caught.
+        caught_node: i32 },
     /// The cloud's status (`Gadget008`) on every soldier inside it while it lasts.
     Smoke(Smoke),
     /// Starts the look-at script on soldiers in range; hostile ones who report their camera get blinded.

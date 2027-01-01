@@ -6965,7 +6965,8 @@ mod tests {
         };
         let answers: Vec<Vec<i32>> = queues.iter_mut().map(|queue| messages(queue).iter()
             .filter(|message| Some(message.opcode) == build.events.graph_outputs).map(node).collect()).collect();
-        assert_eq!(answers, [vec![7650], vec![7650], vec![], vec![]], "the near enemy gets the blast from its look-at script");
+        assert_eq!(answers, [vec![635, 635, 7650], vec![7650], vec![], vec![]],
+            "the near enemy gets the blast from its look-at script; the thrower also runs it for both enemies caught");
         assert_eq!(instance.members[2].member.gameplay.as_ref().unwrap().flash_looks.len(), 1);
         assert!(instance.members[0].member.gameplay.as_ref().unwrap().flash_looks.is_empty());
         let bot = &instance.members[3].member;
@@ -9230,8 +9231,10 @@ mod tests {
         let g1 = instance.members[1].member.gameplay.as_ref().unwrap();
         assert!(!g1.player.abilities.deployment.unwrap().alive(), "EMP destroys unfolding Highwaymen turret");
         assert!(g1.player.abilities.placed_mines().is_empty(), "EMP disarms hostile Proximity Mine");
-        let markers = opcodes(&mut queues[0]).into_iter().filter(|&opcode| opcode == build.events.damage_feedback).count();
-        assert_eq!(markers, 1, "the thrower gets a hit marker for the soldier; their client does not know the unfolding turret yet");
+        let sent = opcodes(&mut queues[0]);
+        assert_eq!(sent.iter().filter(|&&opcode| Some(opcode) == build.events.graph_outputs).count(), 1,
+            "the thrower's impact graph hears whom it caught, which shows the EMP hit marker");
+        assert!(!sent.contains(&build.events.damage_feedback), "not the guns' hit marker");
         assert!(instance.members[0].member.stats.score >= score_before + 100, "EMP credits both destroyed devices");
     }
 

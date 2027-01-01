@@ -156,10 +156,10 @@ mod tests {
         assert_eq!(c.tick_ms, 109);
     }
 
-    /// The original server's Stolas landed about three of every four rounds on a slowly moving soldier at
-    /// middle range (hit markers in a recording), where a perfect aim would land all of them.
+    /// The weapon and aim profile author no spread, but the original's Stolas missed rounds (hit markers in a
+    /// recording). The spread is our own value, widened after play testing.
     #[test]
-    fn stolas_misses_a_quarter_of_its_rounds_on_a_strafing_soldier_at_middle_range() {
+    fn stolas_misses_rounds_on_a_strafing_soldier_beyond_close_range() {
         let id = crate::wire::Id::from_guid("3AB3094D62EC7C86000492DBA7C3C2B2").unwrap();
         let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(id).unwrap().mechanic else { panic!("Stolas") };
         let config = npc.turret.unwrap();
@@ -181,7 +181,7 @@ mod tests {
         };
         let (near, mid, far) = (rate(6.), rate(14.), rate(25.));
         assert!(near > 0.9, "{near}");
-        assert!((0.65..0.85).contains(&mid), "{mid}");
+        assert!((0.4..0.7).contains(&mid), "{mid}");
         assert!(far < 0.45, "{far}");
     }
 

@@ -515,6 +515,32 @@ impl Instance {
             let position = grenade.position();
             let origin = above(position, 0.5);
             let (thrower, team) = (member.conn(), member.team);
+            // The hostile soldiers it reaches: their entities as the thrower names them, and their eyes.
+            let caught: Vec<(Id, [f32; 3])> = self.members.iter().filter_map(|seat| {
+                let other = &seat.member;
+                if other.conn() == thrower || team.is_none() || other.team.is_none() || other.team == team { return None; }
+                let gameplay = other.gameplay.as_ref()?;
+                let eyes = above(gameplay.player.position.position, EYE_HEIGHT);
+                let reached = gameplay.player.alive() && distance(origin, eyes) <= flash.radius
+                    && !collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight));
+                reached.then(|| member.remotes.get(&other.conn())?.as_ref().map(|remote| (remote.entity, eyes))).flatten()
+            }).collect();
+            // The thrower's client shows the flash hit marker once its look-at script has run for a caught soldier.
+            // That script waits for the soldier's camera, which only the server can give a copy it started itself.
+            for (entity, eyes) in caught {
+                let seat = &mut self.members[source];
+                let member = &mut seat.member;
+                if member.brain.is_some() { break; }
+                let Some(gameplay) = member.gameplay.as_mut() else { break };
+                let instance = gameplay.player.inventory.instance();
+                let mut frames = super::super::events::announce(member.build, &mut member.ids, &[flash.look_at_script, instance]);
+                frames.extend(look_at_start(entity, LOCAL_PLAYER, instance, flash.look_at_script, position, grenade.throw_id())
+                    .message(&member.ids, member.build));
+                let toward = std::array::from_fn(|axis| (position[axis] - eyes[axis]) / distance(position, eyes).max(0.001));
+                frames.extend(super::super::events::wait_for_source_vec3s(member.build, entity, instance, flash.camera_node,
+                    &[eyes, toward], &member.ids));
+                seat.send(("flash-marker", frames), &self.log);
+            }
             for (victim, seat) in self.members.iter_mut().enumerate() {
                 let member = &mut seat.member;
                 let (build, now) = (member.build, member.server_clock());
@@ -531,7 +557,7 @@ impl Instance {
                         let applied = gameplay.blind_bot(build, &mut member.ids, flash, position, camera,
                             [heading.sin(), 0., heading.cos()], now);
                         if applied && victim != source {
-                            hits.push((thrower, member.conn(), grenade.weapon(), position, camera));
+                            hits.push((thrower, member.conn()));
                         }
                     }
                     continue;
@@ -554,15 +580,10 @@ impl Instance {
                 };
                 let instance = gameplay.player.inventory.instance();
                 gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position, blinds,
-                    grenade: (victim != source).then_some((thrower, grenade.weapon())), until: now + 5000 });
+                    thrower: (victim != source).then_some(thrower), until: now + 5000 });
                 let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);
-                frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [flash.look_at_script, Id::NULL, Id::NULL], instance,
-                    arguments: vec![
-                        Argument { type_name: "float3".to_owned(), text: format!("{} {} {}", position[0], position[1], position[2]) },
-                        Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", source_agent.to_guid()) },
-                        Argument { type_name: "SkillScriptDeployInfoIdDataType".to_owned(),
-                            text: format!("{{ ThrowId = {}, Type = \"Ballistic\", }}", grenade.throw_id()) },
-                    ], flags: 0, reused_instance: false }.message(&member.ids, build));
+                frames.extend(look_at_start(LOCAL_PLAYER, source_agent, instance, flash.look_at_script, position, grenade.throw_id())
+                    .message(&member.ids, build));
                 seat.send(("flash-look", frames), &self.log);
             }
         }
@@ -597,7 +618,7 @@ impl Instance {
                     continue;
                 }
                 let instance = gameplay.player.inventory.instance();
-                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position: origin, blinds: true, grenade: None, until: now + 5000 });
+                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position: origin, blinds: true, thrower: None, until: now + 5000 });
                 let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);
                 frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [flash.look_at_script, Id::NULL, Id::NULL], instance,
                     arguments: vec![
@@ -614,8 +635,7 @@ impl Instance {
             let (build, now) = (member.build, member.server_clock());
             let Some(gameplay) = member.gameplay.as_mut() else { continue };
             let target = member.conn;
-            let position = above(gameplay.player.position.position, BODY_HEIGHT);
-            hits.extend(gameplay.flash_hits.drain(..).map(|(thrower, weapon, origin)| (thrower, target, weapon, origin, position)));
+            hits.extend(gameplay.flash_hits.drain(..).map(|thrower| (thrower, target)));
             if member.brain.is_some() {
                 gameplay.blind = gameplay.blind.filter(|blind| now < blind.until);
                 continue;
@@ -623,18 +643,11 @@ impl Instance {
             let frames = super::super::talents::Blind::tick(&mut gameplay.blind, build, &mut gameplay.player.inventory, &mut member.ids, now);
             if !frames.is_empty() { seat.send(("flash-blind", frames), &self.log); }
         }
-        for (thrower, victim, weapon, origin, position) in hits {
+        for (thrower, victim) in hits {
             self.log.event("flash-hit", json!({"instance": self.id, "thrower": thrower, "victim": victim}));
             let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == thrower) else { continue };
             let member = &mut seat.member;
             member.count_stat(super::super::progression::challenge_stat::DEVICE_STATUSES, 1);
-            if member.brain.is_some() { continue; }
-            let Some(target) = member.remotes.get(&victim).and_then(|remote| remote.as_ref()).map(|remote| remote.entity) else { continue };
-            let hit = super::super::damage_feedback::Hit { source: LOCAL_PLAYER, target, weapon, origin, position,
-                part: crate::content::TargetPart::Body, damage: 0., health_lost: 1, killed: false };
-            let frames = hit.message_with_options(member.build, &mut member.ids, super::super::damage_feedback::COMBAT_SOURCE_SKILLSCRIPT,
-                super::super::damage_feedback::DAMAGE_TYPE_PHYSICAL, true);
-            seat.send(("flash-hit", frames), &self.log);
         }
     }
 
@@ -818,4 +831,14 @@ mod tests {
         assert!(Instance::shield_blocks_origin(&player, [0., 1., 0.]), "frontal turret shot is blocked");
         assert!(!Instance::shield_blocks_origin(&player, [20., 1., 0.]), "flanking shot from behind passes");
     }
+}
+
+/// A flashbang's look-at script for the soldier `actor`, as a client names them and the thrower.
+fn look_at_start(actor: Id, thrower: Id, instance: Id, script: Id, position: [f32; 3], throw_id: u8) -> super::super::skills::StartRequest {
+    use super::super::skills::{Argument, StartRequest};
+    StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance, arguments: vec![
+        Argument { type_name: "float3".to_owned(), text: format!("{} {} {}", position[0], position[1], position[2]) },
+        Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", thrower.to_guid()) },
+        Argument { type_name: "SkillScriptDeployInfoIdDataType".to_owned(), text: format!("{{ ThrowId = {throw_id}, Type = \"Ballistic\", }}") },
+    ], flags: 0, reused_instance: false }
 }

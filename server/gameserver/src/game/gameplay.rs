@@ -56,7 +56,7 @@ pub struct Gameplay {
     pub(super) looks: Option<Vec<super::recording::Look>>,
     pub(super) flash_looks: Vec<super::talents::FlashLook>,
     pub(super) blind: Option<super::talents::Blind>,
-    pub(super) flash_hits: Vec<(usize, Id, [f32; 3])>,
+    pub(super) flash_hits: Vec<usize>,
     /// The smoke status: its rule instance, its action and when it runs out unless renewed.
     pub(super) smoked: Option<(Id, Id, u64)>,
     pub(super) burning: Option<super::skills::fire::Burning>,
@@ -227,8 +227,8 @@ impl Gameplay {
         let distance = super::skills::ballistic::distance(look.position, player.position.position);
         let Some(duration) = look.flash.blind_ms(look.position, distance, camera, view) else { return Some(Vec::new()) };
         let until = now + duration;
-        if let Some((thrower, weapon)) = look.grenade {
-            self.flash_hits.push((thrower, weapon, look.position));
+        if let Some(thrower) = look.thrower {
+            self.flash_hits.push(thrower);
         }
         Some(match self.blind.as_mut() {
             Some(blind) => {

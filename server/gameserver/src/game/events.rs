@@ -417,8 +417,9 @@ pub fn wait_for_source_int(build: &Build, actor: Id, instance: Id, node: i32, va
     w.into_message(event)
 }
 
-/// Server answer to a `WaitForSource` node carrying one `float3` position (Shock Wire ground raycast).
-pub fn wait_for_source_vec3(build: &Build, actor: Id, instance: Id, node: i32, value: [f32; 3], ids: &IdTable) -> Vec<u8> {
+/// Server answer to a `WaitForSource` node listing agents, as the recipient names them. The EMP impact graph counts
+/// the hostile ones, which gives the thrower's crosshair the EMP hit marker.
+pub fn wait_for_source_agents(build: &Build, actor: Id, instance: Id, node: i32, agents: &[Id], ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.graph_outputs else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
     w.int(1);
@@ -427,8 +428,31 @@ pub fn wait_for_source_vec3(build: &Build, actor: Id, instance: Id, node: i32, v
     w.int(node);
     w.boolean(false);
     w.uint(1);
-    w.string("float3");
-    w.string(&format!("{} {} {}", value[0], value[1], value[2]));
+    w.string("RShared:Agent");
+    let list: Vec<String> = agents.iter().map(|agent| format!("#&{}", agent.to_guid())).collect();
+    w.string(&format!("{{ {} }}", list.join(", ")));
+    w.into_message(event)
+}
+
+/// Server answer to a `WaitForSource` node carrying one `float3` position (Shock Wire ground raycast).
+pub fn wait_for_source_vec3(build: &Build, actor: Id, instance: Id, node: i32, value: [f32; 3], ids: &IdTable) -> Vec<u8> {
+    wait_for_source_vec3s(build, actor, instance, node, &[value], ids)
+}
+
+/// The same with several positions or directions, such as a camera and its view.
+pub fn wait_for_source_vec3s(build: &Build, actor: Id, instance: Id, node: i32, values: &[[f32; 3]], ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.graph_outputs else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.int(node);
+    w.boolean(false);
+    w.uint(values.len() as u32);
+    for value in values {
+        w.string("float3");
+        w.string(&format!("{} {} {}", value[0], value[1], value[2]));
+    }
     w.into_message(event)
 }
 

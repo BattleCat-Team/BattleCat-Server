@@ -184,7 +184,8 @@ pub struct Abilities {
     /// Ground grenades whose fuse ended, for the world to resolve their blast.
     detonated: Vec<Grenade>,
     /// EMP grenades that went off, for the world's next disruption pass.
-    emp_pulses: Vec<Grenade>,
+    /// EMP grenades that went off, with the thrower's impact graph.
+    emp_pulses: Vec<(Grenade, Id)>,
     /// Flashbangs that went off, for the world to start the look-at script on those they may blind.
     /// Detonated flashbangs with their impact graphs.
     flashes: Vec<(Grenade, Id)>,
@@ -1211,7 +1212,7 @@ impl Abilities {
         Some(frames)
     }
 
-    pub fn take_emp_pulses(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.emp_pulses) }
+    pub fn take_emp_pulses(&mut self) -> Vec<(Grenade, Id)> { std::mem::take(&mut self.emp_pulses) }
 
     pub fn take_flashes(&mut self) -> Vec<(Grenade, Id)> { std::mem::take(&mut self.flashes) }
 
@@ -2141,10 +2142,10 @@ fn smoke_until(build: &Build, grenade: &Grenade, now: u64) -> Option<u64> {
     matches!(grenade.effect, content::GrenadeEffect::Smoke(_)).then(|| now + build.smoke_clouds[&grenade.weapon()].duration_ms)
 }
 
-fn detonate(build: &Build, blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<(Grenade, Id)>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, impact: Id, now: u64) {
+fn detonate(build: &Build, blasts: &mut Vec<Grenade>, emps: &mut Vec<(Grenade, Id)>, flashes: &mut Vec<(Grenade, Id)>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, impact: Id, now: u64) {
     match grenade.effect {
         content::GrenadeEffect::Blast | content::GrenadeEffect::Mine(_) | content::GrenadeEffect::C4(_) => blasts.push(grenade),
-        content::GrenadeEffect::Emp { .. } => emps.push(grenade),
+        content::GrenadeEffect::Emp { .. } => emps.push((grenade, impact)),
         content::GrenadeEffect::Flash { .. } => flashes.push((grenade, impact)),
         content::GrenadeEffect::Smoke(_) => smokes.push((grenade, smoke_until(build, &grenade, now).expect("a smoke grenade"))),
     }

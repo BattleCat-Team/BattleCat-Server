@@ -15,7 +15,8 @@
       "disruptMs": 7500,
       "statusAction": "886631C55AB4FCCA0005AF64FC8C3ACB",
       "statusScript": "777869BC5457CE6900001FDECB5B8DA0",
-      "deviceDamage": 600
+      "deviceDamage": 600,
+      "caughtNode": 7705
     },
     "groundObject": {
       "spawnNode": 7770,

@@ -25,13 +25,18 @@ struct Sweep {
     emp: bool,
     /// The item that made it, for challenge statistics.
     weapon: Id,
+    /// The controller's EMP impact graph and the node waiting for the agents caught.
+    report: Option<(Id, i32)>,
 }
+
+/// Agents an EMP grenade caught: its thrower, their waiting graph and node, and the agent as they name it.
+type Caught = Vec<(usize, (Id, i32), Id)>;
 
 impl Sweep {
     /// A sweep that disrupts players once and destroys devices, as Lockout does.
     fn new(key: (usize, Id), team: Option<team::Team>, position: [f32; 3], lockout: Lockout, weapon: Id) -> Self {
         Self { key, controller: key.0, team, position, lockout, radius: lockout.radius, height: None, stun: None, standing: false,
-            disrupts: true, shock: None, device_damage: f32::MAX, emp: false, weapon }
+            disrupts: true, shock: None, device_damage: f32::MAX, emp: false, weapon, report: None }
     }
 
     fn contains(&self, position: [f32; 3]) -> bool {
@@ -83,10 +88,10 @@ fn shock_punch_sweep(member: &mut Member) -> Option<Sweep> {
 }
 
 /// An EMP grenade disrupts hostile players and devices once, where it landed.
-fn emp_grenade_sweep(member: &Member, grenade: &skills::Grenade) -> Option<Sweep> {
-    let GrenadeEffect::Emp { radius, disrupt_ms, status_action, status_script, device_damage } = grenade.effect else { return None };
+fn emp_grenade_sweep(member: &Member, grenade: &skills::Grenade, impact: Id) -> Option<Sweep> {
+    let GrenadeEffect::Emp { radius, disrupt_ms, status_action, status_script, device_damage, caught_node } = grenade.effect else { return None };
     let lockout = instant(status_action, status_script, radius, disrupt_ms);
-    Some(Sweep { device_damage, emp: true,
+    Some(Sweep { device_damage, emp: true, report: Some((impact, caught_node)),
         ..Sweep::new((member.conn(), grenade.weapon()), member.team, grenade.position(), lockout, grenade.weapon()) })
 }
 
@@ -217,23 +222,38 @@ impl Instance {
     pub(super) fn lockout(&mut self) {
         let sweeps = self.sweeps();
         self.animate_shock_punches(&sweeps);
-        self.stun_devices(&sweeps);
+        let mut caught = Caught::new();
+        self.stun_devices(&sweeps, &mut caught);
         self.damage_swept_deployments(&sweeps);
         self.damage_swept_wires(&sweeps);
         self.disarm_swept_gadgets(&sweeps);
         self.damage_swept_skill_objects(&sweeps);
         self.damage_swept_field_objects(&sweeps);
-        self.disrupt_players(&sweeps);
+        self.disrupt_players(&sweeps, &mut caught);
+        self.report_caught(caught);
+    }
+
+    /// Answers each EMP impact graph with the soldiers and devices its burst caught.
+    fn report_caught(&mut self, mut caught: Caught) {
+        while let Some(&(thrower, graph, _)) = caught.first() {
+            let agents: Vec<Id> = caught.iter().filter(|entry| entry.0 == thrower && entry.1 == graph).map(|entry| entry.2).collect();
+            caught.retain(|entry| entry.0 != thrower || entry.1 != graph);
+            let Some(index) = self.index_of(thrower) else { continue };
+            let member = &self.members[index].member;
+            let frames = events::wait_for_source_agents(member.build, LOCAL_PLAYER, graph.0, graph.1, &agents, &member.ids);
+            self.log.event("emp-hit", json!({"instance": self.id, "attacker": thrower, "caught": agents.len()}));
+            self.members[index].send(("emp-hit", frames), &self.log);
+        }
     }
 
     fn sweeps(&mut self) -> Vec<Sweep> {
-        let pulses: Vec<(usize, skills::Grenade)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
+        let pulses: Vec<(usize, skills::Grenade, Id)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
             let pulses = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_emp_pulses());
-            pulses.into_iter().map(move |grenade| (index, grenade))
+            pulses.into_iter().map(move |(grenade, impact)| (index, grenade, impact))
         }).collect();
         let mut sweeps: Vec<Sweep> = self.members.iter().filter_map(|seat| lockout_sweep(&seat.member)).collect();
         sweeps.extend(self.members.iter_mut().filter_map(|seat| shock_punch_sweep(&mut seat.member)));
-        sweeps.extend(pulses.iter().filter_map(|(index, grenade)| emp_grenade_sweep(&self.members[*index].member, grenade)));
+        sweeps.extend(pulses.iter().filter_map(|(index, grenade, impact)| emp_grenade_sweep(&self.members[*index].member, grenade, *impact)));
         sweeps.extend(self.members.iter().filter_map(|seat| spiderbot_sweep(&seat.member)));
         sweeps
     }
@@ -262,7 +282,7 @@ impl Instance {
     }
 
     /// Devices an EMP disables for a while instead of damaging them.
-    fn stun_devices(&mut self, sweeps: &[Sweep]) {
+    fn stun_devices(&mut self, sweeps: &[Sweep], caught: &mut Caught) {
         let mut stunned = Vec::new();
         for (index, seat) in self.members.iter_mut().enumerate() {
             let member = &mut seat.member;
@@ -280,13 +300,20 @@ impl Instance {
                 if !sweep.standing {
                     if gameplay.devices_swept_by.contains(&key) { continue; }
                     gameplay.devices_swept_by.push(key);
-                    if sweep.emp { stunned.push((sweep.controller, index, conn, *device, sweep.weapon)); }
+                    if sweep.emp { stunned.push((sweep.controller, index, conn, *device, sweep.weapon, sweep.report)); }
                 }
                 device.disrupt(now, sweep.lockout.status_ms);
             }
         }
-        for (attacker, index, owner, device, weapon) in stunned {
+        for (attacker, index, owner, device, weapon, report) in stunned {
             let Some(attacker) = self.index_of(attacker) else { continue };
+            if let Some(graph) = report {
+                // A grenade's own hit marker counts the device among the agents its graph hears of.
+                let entity = self.members[attacker].member.remotes.get(&owner).and_then(|remote| remote.as_ref())
+                    .and_then(|remote| remote.deployment_entity(device.instance));
+                caught.extend(entity.map(|entity| (self.members[attacker].member.conn(), graph, entity)));
+                continue;
+            }
             self.confirm_deployment_hit(attacker, owner, device, weapon, device.position(), 0., false);
             // The marker takes a point off the health the attacker sees; the device lost none.
             self.members[index].member.gameplay.as_mut().expect("device owner").player.abilities.show_deployment_health();
@@ -436,7 +463,7 @@ impl Instance {
         }
     }
 
-    fn disrupt_players(&mut self, sweeps: &[Sweep]) {
+    fn disrupt_players(&mut self, sweeps: &[Sweep], caught: &mut Caught) {
         let mut shocks = Vec::new();
         let mut applied = Vec::new();
         let mut changed = Vec::new();
@@ -451,7 +478,7 @@ impl Instance {
             for sweep in sweeps {
                 let Some(reached) = reach_player(member, sweep) else { continue };
                 frames.extend(reached);
-                applied.push((sweep.controller, sweep.weapon, conn, (sweep.emp && !sweep.standing).then_some(sweep.position)));
+                applied.push((sweep.controller, sweep.weapon, conn, (sweep.emp && !sweep.standing).then_some((sweep.position, sweep.report))));
                 self.log.event("lockout-reached", json!({"instance": self.id, "source": sweep.key.0, "victim": conn}));
             }
             let now_state = member.gameplay.as_ref().expect("a playing member").disruption.map(|d| (d.instance, d.until));
@@ -461,7 +488,14 @@ impl Instance {
         for index in changed { self.show(index); }
         for (controller, weapon, victim, burst) in applied {
             if let Some(index) = self.index_of(controller) {
-                if let Some(origin) = burst { self.confirm_emp_hit(index, victim, weapon, origin); }
+                match burst {
+                    Some((_, Some(graph))) => {
+                        let entity = self.members[index].member.remotes.get(&victim).and_then(|remote| remote.as_ref()).map(|remote| remote.entity);
+                        caught.extend(entity.map(|entity| (controller, graph, entity)));
+                    }
+                    Some((origin, None)) => self.confirm_emp_hit(index, victim, weapon, origin),
+                    None => {}
+                }
                 let member = &mut self.members[index].member;
                 member.badges.swept(member.server_clock(), victim, weapon);
             }
