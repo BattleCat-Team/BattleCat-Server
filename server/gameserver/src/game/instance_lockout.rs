@@ -1,6 +1,7 @@
 //! Lockout, EMPs and the Spiderbots' areas: what each sweep does to the hostile players and devices inside it.
 use super::*;
-use super::super::{damage_feedback, events::{self, TalentRuleState}, progression, skills, talents::{Disruption, Shock}};
+use super::super::{collision::{self, Collision, Query}, damage_feedback, events::{self, TalentRuleState}, progression, skills,
+    talents::{Disruption, Shock}};
 use crate::content::{DestroyedScore, GrenadeEffect, Lockout, SelfStatus, ShockPunch};
 
 struct Sweep {
@@ -9,6 +10,9 @@ struct Sweep {
     controller: usize,
     team: Option<team::Team>,
     position: [f32; 3],
+    /// Where an EMP's burst starts and the map whose walls stop it; Lockout passes through walls.
+    from: [f32; 3],
+    cover: Option<Collision>,
     lockout: Lockout,
     radius: f32,
     height: Option<f32>,
@@ -35,16 +39,18 @@ type Caught = Vec<(usize, (Id, i32), Id)>;
 impl Sweep {
     /// A sweep that disrupts players once and destroys devices, as Lockout does.
     fn new(key: (usize, Id), team: Option<team::Team>, position: [f32; 3], lockout: Lockout, weapon: Id) -> Self {
-        Self { key, controller: key.0, team, position, lockout, radius: lockout.radius, height: None, stun: None, standing: false,
+        Self { key, controller: key.0, team, position, from: above(position, 0.1), cover: None, lockout, radius: lockout.radius, height: None, stun: None, standing: false,
             disrupts: true, shock: None, device_damage: f32::MAX, emp: false, weapon, report: None }
     }
 
     fn contains(&self, position: [f32; 3]) -> bool {
-        match self.height {
+        let inside = match self.height {
             None => distance(self.position, position) <= self.radius,
             Some(top) => (self.position[0] - position[0]).hypot(self.position[2] - position[2]) <= self.radius
                 && position[1] <= self.position[1] + top && position[1] + SOLDIER_HEIGHT >= self.position[1],
-        }
+        };
+        inside && self.cover.as_ref().is_none_or(|map| [0.25, BODY_HEIGHT].into_iter()
+            .any(|height| !map.blocked(self.from, above(position, height), Query::Shot)))
     }
 
     fn hostile(&self, conn: usize, team: Option<team::Team>) -> bool {
@@ -84,7 +90,7 @@ fn shock_punch_sweep(member: &mut Member) -> Option<Sweep> {
     let (sin, cos) = at.angle.sin_cos();
     let position = [at.position[0] + x * cos + z * sin, at.position[1] + y, at.position[2] - x * sin + z * cos];
     Some(Sweep { height: Some(pulse.height), stun: Some((pulse, weapon)), device_damage: pulse.device_damage, emp: true,
-        ..Sweep::new((conn, instance), team, position, pulse.emp, weapon) })
+        from: above(at.position, y), ..Sweep::new((conn, instance), team, position, pulse.emp, weapon) })
 }
 
 /// An EMP grenade disrupts hostile players and devices once, where it landed.
@@ -255,6 +261,11 @@ impl Instance {
         sweeps.extend(self.members.iter_mut().filter_map(|seat| shock_punch_sweep(&mut seat.member)));
         sweeps.extend(pulses.iter().filter_map(|(index, grenade, impact)| emp_grenade_sweep(&self.members[*index].member, grenade, *impact)));
         sweeps.extend(self.members.iter().filter_map(|seat| spiderbot_sweep(&seat.member)));
+        let opened = self.opened_checkpoints();
+        for sweep in sweeps.iter_mut().filter(|sweep| sweep.emp) {
+            let Some(member) = self.index_of(sweep.controller).map(|index| &self.members[index].member) else { continue; };
+            sweep.cover = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+        }
         sweeps
     }
 
@@ -513,5 +524,25 @@ impl Instance {
             self.damage_player(source, victim, shock.weapon, PlayerHit { origin: at, impact: above(at, BODY_HEIGHT),
                 part: TargetPart::Body, amount: shock.tick_damage, rewind: 0, melee: false, hard_headed: false });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walls_stop_an_emp_but_low_cover_does_not() {
+        let wall = |height: f32| {
+            let solid = collision::Blocks { sight: true, shots: true };
+            let corners = [[5., 0., -10.], [5., height, -10.], [5., height, 10.], [5., 0., 10.]];
+            Collision::new([([corners[0], corners[1], corners[2]], solid), ([corners[0], corners[2], corners[3]], solid)])
+        };
+        let mut sweep = Sweep::new((1, Id::NULL), None, [0.; 3], instant(Id::NULL, Id::NULL, 10., 1), Id::NULL);
+        sweep.cover = Some(wall(3.));
+        assert!(!sweep.contains([8., 0., 0.]), "behind the wall");
+        assert!(sweep.contains([0., 0., 8.]), "on the burst's side");
+        sweep.cover = Some(wall(0.5));
+        assert!(sweep.contains([8., 0., 0.]), "over low cover");
     }
 }
