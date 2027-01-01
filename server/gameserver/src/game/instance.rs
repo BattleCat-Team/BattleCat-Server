@@ -6697,6 +6697,21 @@ mod tests {
         assert!(instance.members[1].member.gameplay.as_ref().unwrap().burning.is_none());
     }
 
+    #[tokio::test]
+    async fn an_afterburn_kill_gives_the_gun_its_weapon_xp() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 5.)], 0);
+        instance.share();
+        instance.members[0].member.world.kind = WorldKind::Match;
+        let talent = Id::from_guid("271647AA61FB81410009788458411A87").unwrap();
+        let gun = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        instance.ignite(0, 1, talent, gun, [0.; 3], 500, 500, 3000);
+        instance.members[1].member.gameplay.as_mut().unwrap().burning.as_mut().unwrap().next_tick = 0;
+        instance.flames();
+        assert_eq!(instance.members[0].member.stats.kills, 1);
+        assert!(instance.members[0].member.match_weapon_xp.get(&gun).is_some_and(|&xp| xp > 0));
+    }
+
     fn device_stands(instance: &Instance, index: usize) -> bool {
         instance.members[index].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap().alive()
     }

@@ -78,7 +78,7 @@ fn count_kill(member: &mut Member, weapon: Id, hit: &PlayerHit, savior: bool, ob
 }
 
 /// The killer's popup, Ultra charge, XP, challenge statistics and medals.
-fn reward_kill(member: &mut Member, target: Id, weapon: Id, hit: &PlayerHit, wound: &Wound, kill: &Kill, burn: bool) -> Vec<u8> {
+fn reward_kill(member: &mut Member, target: Id, (weapon, gun): (Id, Id), hit: &PlayerHit, wound: &Wound, kill: &Kill, burn: bool) -> Vec<u8> {
     let (now, headshot) = (member.server_clock(), hit.part == TargetPart::Head);
     let gameplay = member.gameplay.as_mut().expect("a shooter plays");
     let sources = &member.build.event_sources;
@@ -123,7 +123,7 @@ fn reward_kill(member: &mut Member, target: Id, weapon: Id, hit: &PlayerHit, wou
         medal_xp = xp;
         frames.extend(medals);
     }
-    frames.extend(member.award_weapon_xp(weapon, scale_xp_u32(kill.weapon_xp + medal_xp, kill.xp_factor)));
+    frames.extend(member.award_weapon_xp(gun, scale_xp_u32(kill.weapon_xp + medal_xp, kill.xp_factor)));
     frames
 }
 
@@ -229,7 +229,12 @@ impl Instance {
             let judged = badge_kill(member, victim_conn, weapon, &hit, &wound, kill, burn);
             member.badges.kill(&judged, &enemies);
         }
-        if let Some(kill) = &kill { frames.extend(reward_kill(member, target, weapon, &hit, &wound, kill, burn)); }
+        // Incendiary rounds burn under their own ID; the gun that fired them earns the kill's weapon XP.
+        let gun = match kind {
+            DamageKind::Burn { death_weapon } if crate::content::get().weapon_group(death_weapon).is_some() => death_weapon,
+            _ => weapon,
+        };
+        if let Some(kill) = &kill { frames.extend(reward_kill(member, target, (weapon, gun), &hit, &wound, kill, burn)); }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
             "part": format!("{:?}", hit.part), "damage": wound.applied, "killed": wound.killed, "rewind": hit.rewind,
