@@ -375,6 +375,14 @@ pub struct Practice {
     /// Initial stamina in native resource units.
     pub initial_stamina: i32,
     pub navmesh_states: Vec<NavMeshState>,
+    /// The weather of the map and its time in seconds, for maps that do not choose them themselves.
+    #[serde(default)]
+    pub environment: Option<Id>,
+    #[serde(default)]
+    pub time_of_day: Option<u32>,
+    /// The kill boxes of the map, as `MapLoading` has them.
+    #[serde(default)]
+    pub kill_volumes: Vec<[[f32; 4]; 3]>,
     /// Original firing-range prop instances; empty until verified for this build.
     #[serde(rename = "rangeTargetProps")]
     pub range_targets: Vec<Id>,

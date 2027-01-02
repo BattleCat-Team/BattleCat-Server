@@ -67,14 +67,15 @@ impl World {
     }
 
     pub fn player(&self, build: &Build) -> LocalPlayer<'static> {
+        let practice = (self.kind == WorldKind::Practice).then_some(&build.practice);
         LocalPlayer {
             entity: LOCAL_PLAYER,
             team: None,
             archetype: "soldier",
             predict_health: self.kind == WorldKind::Menu,
             initial_health: 100,
-            environment: Id::NULL,
-            time_of_day: None,
+            environment: practice.and_then(|practice| practice.environment).unwrap_or(Id::NULL),
+            time_of_day: practice.and_then(|practice| practice.time_of_day),
             identity: None,
             player_level: 0,
             player_xp: 0,
