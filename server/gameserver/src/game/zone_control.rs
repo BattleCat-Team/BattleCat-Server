@@ -99,6 +99,14 @@ impl ZoneControl {
         2 * self.phase() + usize::from(team != self.attacker)
     }
 
+    /// What the announcer hears of a capture that does not end the round.
+    pub fn capture_notice(&self, opened_phase: bool) -> super::match_info::ZoneNotice {
+        use super::match_info::ZoneNotice::*;
+        let phase = self.phase() as i32;
+        let last_zone = self.zones.iter().flatten().filter(|state| !state.captured).count() == 1;
+        if opened_phase || last_zone { PhaseOpened(phase) } else { ZoneTaken(phase) }
+    }
+
     /// A spot inside each zone of the current phase that is not yet captured: where bots attack and defend.
     pub fn objectives(&self) -> Vec<super::bots::Objective> {
         if !self.defenders_out { return Vec::new(); }
@@ -313,8 +321,9 @@ impl ZoneControl {
             w.id(zone.volume);
             for value in [centre[0], zone.floor, centre[1]] { w.float(value); }
             w.boolean(active);
-            // The stock objective strip uses ownership to decide whether an active point is already taken.
-            w.int(self.defender() as i32);
+            // The objective strip takes an active point owned by the attackers for captured. The announcer counts the
+            // points the defenders still own.
+            w.int(if state.captured { self.attacker } else { self.defender() } as i32);
             w.int(if capturing && !contested { self.attacker as i32 } else { NO_TEAM });
             // The teams that may capture: a 12-bit set holding the attacker.
             w.uint(12);
@@ -548,6 +557,22 @@ mod tests {
         let mut opened = None;
         while opened.is_none() { opened = step(&mut zc, &[(1, Team::Alpha, b), (3, Team::Alpha, b), (4, Team::Alpha, b), (5, Team::Alpha, b)]).opened_phase; }
         assert_eq!((opened, zc.phase(), zc.respawn_sector(Team::Bravo)), (Some(1), 1, 3));
+    }
+
+    #[test]
+    fn a_capture_is_announced_by_what_it_opens() {
+        use crate::game::match_info::ZoneNotice::*;
+        let mut zc = ZoneControl::new(esperanza());
+        zc.zones[0][0].captured = true;
+        assert_eq!(zc.capture_notice(false), ZoneTaken(0));
+        zc.zones[0][1].captured = true;
+        zc.phase = 1;
+        assert_eq!(zc.capture_notice(true), PhaseOpened(1));
+        // Four of the five zones are taken: the last one is announced even when its phase was already open.
+        zc.zones[1][0].captured = true;
+        zc.phase = 2;
+        zc.zones[2][0].captured = true;
+        assert_eq!(zc.capture_notice(false), PhaseOpened(2));
     }
 
     #[test]

@@ -215,6 +215,7 @@ impl Instance {
                 let frames = seat.member.match_state(&snapshot);
                 seat.send(frames, &self.log);
             }
+            if entered && snapshot.state == GameModeState::InGame { self.announce_second_attack(); }
             // Resend the full match roster when entering pre-match/start states so late joiners see a populated scoreboard
             // during the lineup even if the initial PlayerReady roster arrived before their HUD initialized.
             if entered && matches!(snapshot.state, GameModeState::FactionAndLoadoutSelection | GameModeState::RoundStart
@@ -236,6 +237,7 @@ impl Instance {
             GameModeState::PlayerPreparation => self.open_spawns(false),
             GameModeState::InGame => {
                 self.first_blood = false;
+                self.send_round_info();
                 self.open_spawns(true);
             }
             GameModeState::PostRoundLogic => self.end_round(),

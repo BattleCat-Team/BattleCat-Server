@@ -19,6 +19,7 @@ use crate::wire::Id;
 
 use super::world::{LOCAL_PLAYER, WorldKind};
 use super::inventory::Inventory;
+use super::match_info::ZoneNotice;
 use super::remote_player::Remote;
 use crate::content::TargetPart;
 use super::collision::{Collision, Query};
@@ -2402,6 +2403,20 @@ impl Instance {
         }
     }
 
+    /// The announcer's line for the second attack. Its conditions read the match state, so that goes first.
+    fn announce_second_attack(&self) {
+        let Some(flow) = self.match_flow.as_ref().filter(|flow| self.zone_control.is_some() && flow.round() > 0) else { return };
+        self.notify_zones(ZoneNotice::SecondAttack { full_clear: flow.time_to_beat().is_some() });
+    }
+
+    fn notify_zones(&self, notice: ZoneNotice) {
+        for seat in &self.members {
+            let member = &seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            seat.send(("zone-notification", super::match_info::zone_notification(member.build, &member.ids, notice)), &self.log);
+        }
+    }
+
     /// Plays the capture sound of `team`'s objective to every player, each hearing their own side's.
     fn play_capture_sound(&mut self, team: team::Team) {
         for seat in &mut self.members {
@@ -2423,6 +2438,7 @@ impl Instance {
         }).collect();
         let update = zones.tick(now, &soldiers);
         let (phase, attacker) = (zones.phase(), zones.attacker());
+        let notice = (update.captured > 0).then(|| zones.capture_notice(update.opened_phase.is_some()));
         self.match_flow.as_mut().expect("a match world").observe_objective(now, update.objective_active);
         if let Some(roam) = &mut self.roam { roam.get().set_objectives(zones.objectives()); }
         for conn in update.capturing_seconds {
@@ -2445,9 +2461,12 @@ impl Instance {
         if let Some(score) = update.score {
             let flow = self.match_flow.as_mut().expect("a match world");
             let mut scores = flow.scores();
+            let near = scores[attacker.opponent() as usize] - flow.score_limit() / 20;
+            let nearing = flow.round() > 0 && (scores[attacker as usize] + 1..=score).contains(&near);
             scores[attacker as usize] = score;
             flow.set_scores(scores);
             self.send_scores(scores);
+            if nearing { self.notify_zones(ZoneNotice::NearScoreToBeat); }
         }
         if update.captured > 0 {
             self.log.event("zone-captured", json!({"instance": self.id, "zones": update.captured, "phase": phase}));
@@ -2464,6 +2483,9 @@ impl Instance {
             }
         }
         if update.points_changed || update.opened_phase.is_some() { self.send_zones(update.opened_phase.is_some()); }
+        // The announcer's conditions read the points, so they go first.
+        let won = self.match_flow.as_ref().expect("a match world").attack_won();
+        if let Some(notice) = notice.filter(|_| !won) { self.notify_zones(notice); }
     }
 
     /// Advances Domination capture from the living soldiers and scores the owned points.

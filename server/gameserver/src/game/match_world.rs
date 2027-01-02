@@ -436,9 +436,12 @@ impl Flow {
         self.trophy.as_ref().is_some_and(|trophy| trophy.won)
     }
 
+    /// The rounds so far. Zone Control and Escort count a round from InGame: during faction selection their announcer
+    /// lines take 0 for the first attack and more for a switch of sides.
     pub fn round_info(&self, build: &Build) -> Vec<u8> {
         if self.rules.rounds < 2 { return Vec::new(); }
-        let current = (self.completed_rounds.len() == self.round as usize).then_some(self.game_duration);
+        let started = self.completed_rounds.len() == self.round as usize && (self.elimination() || self.in_game());
+        let current = started.then_some(self.game_duration);
         match_info::round_info(build, &self.completed_rounds, current)
     }
 
@@ -938,6 +941,18 @@ mod tests {
         let before = flow.game_duration;
         flow.extend(now, Duration::from_millis(flow.capture_bonus_ms()));
         assert_eq!(flow.game_duration, before + Duration::from_secs(90));
+    }
+
+    #[test]
+    fn a_zone_control_round_counts_from_in_game() {
+        let build = crate::build::season3();
+        let now = crate::game::time::now();
+        let mut flow = Flow::new(zone_plan(), now);
+        assert_eq!(flow.round_info(build), match_info::round_info(build, &[], None));
+        flow.tick(now, 2);
+        flow.tick(now + Duration::from_millis(60_020), 2);
+        assert!(flow.in_game());
+        assert_eq!(flow.round_info(build), match_info::round_info(build, &[], Some(flow.game_duration)));
     }
 
     #[test]

@@ -278,6 +278,31 @@ pub(super) fn escort_checkpoint_notification(build: &Build, ids: &IdTable, check
     frames
 }
 
+/// Zone Control's notifications, which the announcer voices (`isac_triggers.juice`), as `scr_pvp_ctrl2` sends them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ZoneNotice {
+    /// A zone was captured and its phase goes on: the phase.
+    ZoneTaken(i32),
+    /// The next phase opened, or only the last zone is left: the phase.
+    PhaseOpened(i32),
+    /// The second attack starts, against a full clear or a partial score.
+    SecondAttack { full_clear: bool },
+    /// The second attack is within 5 % of the score to beat.
+    NearScoreToBeat,
+}
+
+pub(super) fn zone_notification(build: &Build, ids: &IdTable, notice: ZoneNotice) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_notification else { return Vec::new() };
+    let (kind, value) = match notice {
+        ZoneNotice::ZoneTaken(phase) => (26, phase),
+        ZoneNotice::PhaseOpened(phase) => (27, phase),
+        ZoneNotice::SecondAttack { full_clear: true } => (29, 0),
+        ZoneNotice::SecondAttack { full_clear: false } => (30, 0),
+        ZoneNotice::NearScoreToBeat => (102, 0),
+    };
+    notification(opcode, ids, kind, Id::NULL, Id::NULL, value)
+}
+
 /// Event 471: a `GameModeEventNotificationType` (`pvpgamemodeeventnotifications.fruit`, ordinal), agent, entity and
 /// value.
 fn notification(opcode: u16, ids: &IdTable, kind: i32, agent: Id, entity: Id, value: i32) -> Vec<u8> {
