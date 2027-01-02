@@ -3491,10 +3491,14 @@ impl Instance {
     fn kill_volumes(&mut self) {
         for index in 0..self.members.len() {
             let member = &self.members[index].member;
-            let Some(plan) = member.match_plan() else { continue; };
-            let player = &member.gameplay.as_ref().expect("a match member plays").player;
+            let Some(gameplay) = member.gameplay.as_ref() else { continue; };
+            let volumes = match gameplay.plan {
+                Some(plan) => &plan.loading.kill_volumes,
+                None => &member.build.practice.kill_volumes,
+            };
+            let player = &gameplay.player;
             let feet = player.position.position;
-            if !player.alive() || !plan.loading.kill_volumes.iter().any(|rows| super::zone_control::inside_box(rows, feet)) { continue; }
+            if !player.alive() || !volumes.iter().any(|rows| super::zone_control::inside_box(rows, feet)) { continue; }
             self.log.event("kill-volume", json!({"instance": self.id, "conn": member.conn(), "position": feet}));
             // Boxes also lie above maps, where only a flying player gets.
             self.members[index].member.gameplay.as_mut().expect("a match member plays").conduct.unsupported(feet);
