@@ -95,6 +95,8 @@ pub struct Gameplay {
     initial_spawn: InitialSpawn,
     /// When the client was asked to place the player for their first spawn.
     placing_since: Option<std::time::Instant>,
+    /// Where the client last loaded the map around, until its first spawn completes.
+    load_center: [f32; 3],
     pub player: Player,
     shots: Vec<AcceptedShot>,
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
@@ -148,6 +150,8 @@ pub(super) struct RefusedAmmo {
 
 /// At most one ammunition correction per this time: the client's next actions were sent before it arrives.
 const AMMO_CORRECTION_MS: u64 = 500;
+/// How far a placed player walks before the client loads the map around them again, in metres.
+const LOAD_CENTER_STEP: f32 = 25.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct AcceptedShot {
@@ -174,7 +178,7 @@ impl Gameplay {
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, placement: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), flagged_at: None, suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
-            initial_spawn: InitialSpawn::Completed, placing_since: None,
+            initial_spawn: InitialSpawn::Completed, placing_since: None, load_center: [0.0; 3],
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
@@ -189,7 +193,7 @@ impl Gameplay {
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, placement: None, died_at: None, respawn_requested: false, looks: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), volume_damage_at: 0, shot_budget: Default::default(), movement_budget: Default::default(),
             conduct: Default::default(), flagged_at: None, suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, preparing: false, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, placing_since: None, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, placing_since: None, load_center: [0.0; 3], player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
@@ -911,13 +915,24 @@ impl Gameplay {
             // Prestream before placement so `SetPositionAndHeading` clears `+0xC48` and lets the
             // streaming wait turn loading mode back off during countdown (avoiding low LODs and
             // loading-mode movement freezes before `InGame`).
+            self.load_center = player.position.position;
             let mut frames = events::prestream_spawn(build, 0, player.position.position);
             frames.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids));
             return frames;
         }
-        if !self.match_started || self.initial_spawn != InitialSpawn::Placed { return Vec::new(); }
+        if self.initial_spawn != InitialSpawn::Placed { return Vec::new(); }
+        if !self.match_started { return self.follow_load_center(build); }
         self.initial_spawn = InitialSpawn::Requested;
         events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::PvP, ids)
+    }
+
+    /// The prestream pins the client's map loading to its position until the PvP spawn completes, which waits for
+    /// InGame. A player who leaves the loaded cells (about 75 m) freezes until then, so the position follows them.
+    fn follow_load_center(&mut self, build: &Build) -> Vec<u8> {
+        let position = self.player.position.position;
+        if super::instance::distance(position, self.load_center) < LOAD_CENTER_STEP { return Vec::new(); }
+        self.load_center = position;
+        events::prestream_spawn(build, 0, position)
     }
 
     /// Gives a match player Practice's refills (an admin test aid): the native Practice graph removes each
@@ -2957,6 +2972,38 @@ mod tests {
                 r.finish().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn map_loading_follows_a_player_who_leaves_the_spawn_before_ingame() {
+        let build = season3();
+        let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
+        let mut game = Gameplay::for_match(plan, HashMap::new());
+        let mut table = ids();
+        table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
+        game.on_player_ready(build, &table, 0).unwrap();
+        game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
+        game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap();
+        game.on_teleport_finished();
+        let at = |metres: f32| [plan.spawn.position[0] + metres, plan.spawn.position[1], plan.spawn.position[2]];
+        let mut walk = |game: &mut Gameplay, metres: f32| {
+            game.player.position.position = at(metres);
+            messages(&game.advance_initial_spawn(build, &mut table))
+        };
+        assert!(walk(&mut game, 20.0).is_empty(), "the loaded cells still reach far enough");
+        for metres in [26.0, 52.0] {
+            let frames = walk(&mut game, metres);
+            assert_eq!(frames.iter().map(|m| Some(m.opcode)).collect::<Vec<_>>(), [build.events.prestream_spawn]);
+            let mut r = Reader::new(&frames[0].body);
+            r.uint().unwrap();
+            assert_eq!(r.finite_vec3().unwrap(), at(metres));
+            assert!(walk(&mut game, metres + 1.0).is_empty());
+        }
+        // The running match completes the spawn where the player stands, which ends the pinned loading.
+        game.match_started = true;
+        let pvp = walk(&mut game, 90.0);
+        assert_eq!(pvp.iter().map(|m| m.opcode).collect::<Vec<_>>(), [build.events.spawn_transition]);
+        assert!(walk(&mut game, 180.0).is_empty());
     }
 
     #[test]
