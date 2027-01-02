@@ -115,6 +115,7 @@ function serveMain(socket, context) {
           isActive: () => !socket.destroyed && channels.get(opened.channel) === opened,
           onResult: (result) => reply(opened.channel, result, { responseDelayMs: delayMs }),
           onError: (error) => fail("channel-error", error),
+          askAgain: () => dispatch(opened, opcode, body, control),
         });
       return;
     }

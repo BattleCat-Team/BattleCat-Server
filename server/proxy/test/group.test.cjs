@@ -150,6 +150,50 @@ test("reconnecting with three concurrent group requests still receives only two 
   assert.equal(results.length, 4);
 });
 
+test("a player whose proxy connection broke keeps playing and gets a token only if they lose the match", () => {
+  const session = { expires: Date.now() + 60000, claims: { gameSessionId: "game" } };
+  const tokens = new Map([["local-test", session]]);
+  const match = { ticket: "ticket", expires: Date.now() + 60000, loaded: true, match: { id: "one" },
+    endpoint: { address: "127.0.0.1", port: 20003, connectionType: 1 } };
+  const reconnect = (matches, assignments = new Map()) => {
+    const pending = [], results = [], channel = { channel: 2 };
+    handleGroup(0, hello(), channel, tokens);
+    scheduleGroupRequest(42, Buffer.alloc(32), channel, tokens, () => ({ assignments, matches }), {
+      delayMs: 250, schedule: (callback) => pending.push(callback), onResult: (result) => results.push(result),
+      onError: (error) => { throw error; },
+    });
+    return { results, tick: () => { pending.splice(0).forEach((callback) => callback()); return pending.length; } };
+  };
+  const playing = () => {
+    const matches = new Map([["game", match]]), game = reconnect(matches);
+    game.tick();
+    assert.equal(game.tick(), 1, "the request waits while the match runs");
+    assert.deepEqual(game.results.map(result => [result.event, result.response]), [["group-play-token-held", undefined]]);
+    return { matches, ...game };
+  };
+  const lost = playing();
+  lost.matches.delete("game");
+  assert.equal(lost.tick(), 0);
+  assert.equal(lost.results.length, 2);
+  assert.ok(lost.results[1].response);
+  const returned = playing();
+  returned.matches.delete("game");
+  session.menuReturnUntil = Date.now() + 90000;
+  assert.equal(returned.tick(), 0);
+  assert.equal(returned.results.length, 1, "the way back to the menu has its own token");
+  const moved = playing();
+  moved.matches.set("game", { ...match, ticket: "next" });
+  assert.equal(moved.tick(), 0);
+  assert.equal(moved.results.length, 1, "so has the next match");
+  // A connection that brought the player into the match may ask again, as with another party ID.
+  const same = reconnect(new Map([["game", match]]), new Map([["earlier", { delivered: new Set([1]), ticket: "ticket" }]]));
+  same.tick();
+  assert.ok(same.results[0].response);
+  // A match that is still loading needs its token.
+  const loading = reconnect(new Map([["game", { ...match, loaded: false }]]));
+  loading.tick();
+  assert.ok(loading.results[0].response);
+});
 test("server-token push preserves the party ID requested by the client", () => {
   const channel = { channel: 1 },
     session = { expires: Date.now() + 60000, claims: {} };

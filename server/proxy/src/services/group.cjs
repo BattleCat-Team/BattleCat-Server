@@ -13,6 +13,8 @@ const LOCAL_INSTANCE_NAME = "pvp_zone";
 /// Every join opens three group channels and proceeds once two of them hold the play token.
 const JOIN_TOKEN_CHANNELS = 2;
 const MENU_RETURN_WINDOW_MS = 90_000;
+/// How often a held token request looks whether its match is over.
+const HELD_REQUEST_CHECK_MS = 1000;
 
 function rawString(value) {
   const bytes = Buffer.from(value, "utf8");
@@ -224,6 +226,10 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   };
   // The third channel waits until the current match has loaded before restoring its session ID.
   const key = `${channel.groupToken}:${fields.partyGuid}:${fields.profileGuid}:${fields.gameServer}`;
+  // `assignments` belongs to one connection. The game asks again on a new one when only its connection to this proxy
+  // broke. A token would make it join the match it is playing once more, which ends in a black screen.
+  if (match?.loaded && ![...assignments.values()].some(({ ticket }) => ticket === match.ticket))
+    return { event: "group-play-token-held", fields, held: match };
   // Menu worlds have no ticket to tell them apart: every return to the menu is a join of its own.
   let assignment = assignments.get(key);
   const menuReturns = channel.groupSession.menuReturns ?? 0;
@@ -258,15 +264,25 @@ function handleGroup(opcode, body, channel, issuedTokens, {
 
 /// Play-token requests wait `delayMs`; other group operations run immediately.
 function scheduleGroupRequest(opcode, body, channel, issuedTokens, getOptions,
-  { delayMs = 0, isActive = () => true, onResult, onError, schedule = setTimeout }) {
+  { delayMs = 0, isActive = () => true, onResult, onError, schedule = setTimeout, askAgain }) {
   const processRequest = () => {
     if (!isActive()) return;
     try {
-      onResult(handleGroup(opcode, body, channel, issuedTokens, getOptions()));
+      const result = handleGroup(opcode, body, channel, issuedTokens, getOptions());
+      onResult(result);
+      if (result?.held) answerAfterMatch(result.held, channel.groupSession.menuReturnUntil);
     } catch (error) {
       onError(error);
     }
   };
+  // Only a player who lost their match still needs the answer: others were sent to the menu or their next match.
+  const answerAfterMatch = (match, menuReturnUntil) => schedule(() => {
+    if (!isActive()) return;
+    const { claims, menuReturnUntil: returnUntil } = channel.groupSession;
+    const current = getOptions().matches.get(claims.gameSessionId);
+    if (current === match) answerAfterMatch(match, menuReturnUntil);
+    else if (!current && returnUntil === menuReturnUntil) (askAgain ?? processRequest)();
+  }, HELD_REQUEST_CHECK_MS);
   if (opcode === 42 && delayMs) schedule(processRequest, delayMs);
   else processRequest();
 }
